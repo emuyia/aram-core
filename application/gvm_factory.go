@@ -51,6 +51,7 @@ const (
 	GVMFightOinyongOperationalSHA256  = "f1fe501d0e8e4075ec1c0158d66fc31353fd221caad725bdaa474e5c4b175189"
 	GVMFightOinyong2OperationalSHA256 = "a917e494a47d55e140bca181b16a3315d8482d0bff600693bace998d5212937c"
 	GVMShiningStoneOperationalSHA256  = "757c56d2ce1ea7616702676929f0bb90f67dedeeb491408cd0c56595876d4974"
+	GVMMapleBattleOperationalSHA256   = "b6074211790fd77e7946f8b104600e2fd002414036bcf455d521c300a16041fc"
 	defaultGVMWidth                   = int32(240)
 	defaultGVMHeight                  = int32(240)
 	// The qualified titles lay out from the LCD size the loader seeds into
@@ -108,6 +109,7 @@ var gvmOperationalCorpora = map[string]gvmOperationalConfig{
 	GVMFightOinyongOperationalSHA256:  operationalGVM,
 	GVMFightOinyong2OperationalSHA256: operationalGVM,
 	GVMShiningStoneOperationalSHA256:  operationalGVM,
+	GVMMapleBattleOperationalSHA256:   operationalGVM,
 }
 
 var (

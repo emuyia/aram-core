@@ -92,6 +92,28 @@ func TestGVMExpandedOperationalCorpora(t *testing.T) {
 	}
 }
 
+func TestGVMMapleBattleOperational(t *testing.T) {
+	machine := newGVMCorpusMachine(t, GVMMapleBattleOperationalSHA256)
+	if err := machine.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stepGVMCorpusFrames(t, machine, 600)
+	if got := fmt.Sprintf("%x", brewFrameHash(machine.Framebuffer())); got != "64989c7d3e0d135b5999ea38625e3dbe6b3495257ed6ed4f88e233b8bf95e960" {
+		t.Fatalf("title frame = %s", got)
+	}
+	if err := machine.QueueInput(machinecore.InputEvent{Control: "select", Pressed: true}); err != nil {
+		t.Fatal(err)
+	}
+	stepGVMCorpusFrames(t, machine, 2)
+	if err := machine.QueueInput(machinecore.InputEvent{Control: "select", Pressed: false}); err != nil {
+		t.Fatal(err)
+	}
+	stepGVMCorpusFrames(t, machine, 241)
+	if got := fmt.Sprintf("%x", brewFrameHash(machine.Framebuffer())); got != "6f9cf69e4665d3d417772cc03ffc2b158c808337ff864b1bdcd3b9336fd08e54" {
+		t.Fatalf("menu frame = %s", got)
+	}
+}
+
 // Crow holds its publisher logo for five seconds of guest timer ticks, and
 // selecting its first menu entry opens the prologue download page, so the
 // check moves the title menu cursor instead.

@@ -38,7 +38,7 @@ bounds and ownership check.
 `loader/gnex.DecodeExecutionImage` is deliberately separate from recognition and
 factory selection. It accepts the observed normal v1/v2 layout (version byte 1
 or 2, byte2=`0x0c` or the exact observed flagged value `0xfc`, byte5=1), bounded
-to 128 KiB. An observed zero-filled 32-byte length prefix is removed before
+to 128 KiB. An observed zero-filled or carrier-metadata 32-byte length prefix is removed before
 decoding. The fields below are little-endian uint16 **offsets**, not counts:
 
 | Field | Meaning |

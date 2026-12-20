@@ -2116,6 +2116,20 @@ func (v *VM) Step() error {
 			value = 1
 		}
 		v.stack[v.depth-1] = value
+	case 0xc8:
+		// Mobile C added Sqrt after the original GVM2X math table. Replace the
+		// signed top word with the floor of its square root. The public API only
+		// defines the non-negative domain; mapping a negative guest value to zero
+		// is deterministic fail-closed host policy.
+		if v.depth < 1 {
+			return fail(ErrStackUnderflow)
+		}
+		value := int16(v.stack[v.depth-1])
+		if value <= 0 {
+			v.stack[v.depth-1] = 0
+		} else {
+			v.stack[v.depth-1] = uint16(math.Sqrt(float64(value)))
+		}
 	case 0xa3:
 		if v.depth < 1 {
 			return fail(ErrStackUnderflow)

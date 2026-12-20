@@ -14,7 +14,7 @@ The repository has two execution paths:
 
 | SGS generation | Runtime | Qualified local corpus | Product status |
 | --- | --- | ---: | --- |
-| versions 1 and 2 | [`gvm`](../gvm) | twenty-one exact outer hashes / seventeen SGS images | operational display, input, timer, decoded audio, volatile state, and persistent-data paths |
+| versions 1 and 2 | [`gvm`](../gvm) | twenty-two exact outer hashes / eighteen SGS images | operational display, input, timer, decoded audio, volatile state, and persistent-data paths |
 | version 4 | [`gnex32`](../gnex32) | one exact hash, `바이러스무삭제` | operational display, input, timers, services, audio, save state, and restart persistence |
 
 Product routing is deliberately hash-qualified. A structurally valid but
@@ -340,6 +340,11 @@ explicit:
 | input | `core.InputEvent`, common normalized control names | GVM press callback codes versus GNEX32 press/release values and repeats |
 | persistence | optional `core.SaveDataMachine` | GVM byte record versus GNEX32 16-word UserNV envelope |
 | audio | `core.Machine.DrainAudio` / `core.AudioChunk` | both qualified paths produce timestamped PCM; their guest resource envelopes and event semantics remain ABI-specific |
+
+The v1/v2 math dispatcher also implements Mobile C's late-added unary `Sqrt`
+operation (`0xc8`) as the floor of the non-negative signed 16-bit square root.
+Negative inputs map to zero as deterministic host safety policy; the public SDK
+does not define that domain.
 
 This separation prevents one guest ABI's numeric values or serialization format
 from leaking into the other while keeping the frontend lifecycle stable.

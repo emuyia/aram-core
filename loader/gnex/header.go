@@ -15,9 +15,9 @@ import (
 // recognized SinjiSoft GVM/GNEX header shape.
 var ErrHeaderNotFound = errors.New("gnex: SGS header not found")
 
-// maxHeaderScan bounds the legacy GVM header scan. In the older 12-title
-// reference corpus, one repackaged title has a 32-byte zero prefix; the
-// others have a header at offset zero. GNEX version 4 has a separate decoder.
+// maxHeaderScan bounds the legacy GVM header scan. Observed repackaged titles
+// may have a 32-byte zero or carrier-metadata prefix; the others have a header
+// at offset zero. GNEX version 4 has a separate decoder.
 const maxHeaderScan = 48
 
 // maxTitleBytes bounds the cp949/EUC-KR title string ParseHeader accepts.
@@ -60,8 +60,8 @@ type Header struct {
 	// Title is the cp949/EUC-KR-decoded title string.
 	Title string
 	// PrefixOffset is where this header was found. Legacy samples use zero
-	// or a 32-byte zero prefix; the observed version-4 sample has a 32-byte
-	// length prefix.
+	// or a 32-byte carrier prefix; the observed version-4 sample also has a
+	// 32-byte prefix.
 	PrefixOffset int
 	// BodyOffset is the first byte after the legacy title terminator,
 	// or the observed code start for a GNEX version-4 image.
@@ -153,15 +153,21 @@ func standaloneHeader(data []byte) (Header, error) {
 	if header.PrefixOffset != 0 && header.PrefixOffset != 32 {
 		return Header{}, ErrHeaderNotFound
 	}
-	if header.FormatVersion != 4 {
-		for _, b := range data[:header.PrefixOffset] {
-			if b != 0 {
-				return Header{}, ErrHeaderNotFound
-			}
-		}
+	if header.FormatVersion != 4 && header.PrefixOffset != 0 &&
+		!zeroLegacyPrefix(data[:header.PrefixOffset]) && !legacyExecutionPrefix(data) {
+		return Header{}, ErrHeaderNotFound
 	}
 	if header.BodyOffset >= len(data) {
 		return Header{}, ErrHeaderNotFound
 	}
 	return header, nil
+}
+
+func zeroLegacyPrefix(prefix []byte) bool {
+	for _, value := range prefix {
+		if value != 0 {
+			return false
+		}
+	}
+	return true
 }

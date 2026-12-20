@@ -99,6 +99,30 @@ func TestDecodeExecutionImageUnwrapsObservedLengthPrefix(t *testing.T) {
 	}
 }
 
+func TestDecodeExecutionImageUnwrapsObservedCarrierPrefix(t *testing.T) {
+	inner := executionFixture()
+	input := make([]byte, 32+len(inner))
+	binary.LittleEndian.PutUint32(input, 32)
+	copy(input[8:24], []byte{
+		0xf1, 0xc4, 0x15, 0xe7, 0x21, 0x43, 0x87, 0x5a,
+		0x3f, 0x47, 0x80, 0x3e, 0xcf, 0x9d, 0xac, 0x87,
+	})
+	copy(input[32:], inner)
+
+	got, err := DecodeExecutionImage(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Header.PrefixOffset != 0 || got.Entry != 54 || len(got.Buffer) != len(inner) ||
+		len(got.Symbols) != 3 || len(got.Media) != 2 {
+		t.Fatalf("carrier-prefixed layout = %+v", got)
+	}
+	input[32+76] = 0
+	if got.Symbols[0].Data[0] != 0xaa {
+		t.Fatal("carrier-prefixed input ownership leaked")
+	}
+}
+
 func TestExecutionImageVariantsAndBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

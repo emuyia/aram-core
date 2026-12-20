@@ -46,8 +46,8 @@ type ExecutionImage struct {
 
 // DecodeExecutionImage models the hash-qualified normal v1/v2 descriptor layout
 // described in docs/gvm-execution-subset.md. It also unwraps the observed
-// 32-byte length prefix before decoding, returning buffer-relative offsets for
-// the normalized inner SGS image. Unlike native
+// 32-byte carrier prefixes before decoding, returning buffer-relative offsets
+// for the normalized inner SGS image. Unlike native
 // pointer arithmetic, it rejects malformed spans, incomplete records, file
 // overreads and overlapping descriptor/data regions as emulator safety policy.
 // No recognition or factory behavior changes merely by calling this function.
@@ -55,8 +55,7 @@ func DecodeExecutionImage(data []byte) (ExecutionImage, error) {
 	bad := func(offset int, reason string) (ExecutionImage, error) {
 		return ExecutionImage{}, formatError("SGS", int64(offset), reason)
 	}
-	if len(data) >= 33 && binary.LittleEndian.Uint32(data[:4]) == 32 &&
-		bytes.Equal(data[4:32], make([]byte, 28)) && (data[32] == 1 || data[32] == 2) {
+	if legacyExecutionPrefix(data) {
 		data = data[32:]
 	}
 	if len(data) < 0x34 || len(data) > 128<<10 {
@@ -171,4 +170,16 @@ func DecodeExecutionImage(data []byte) (ExecutionImage, error) {
 	}
 	result.RAMBytes = ram
 	return result, nil
+}
+
+// legacyExecutionPrefix recognizes both known 32-byte wrappers. The first is
+// zero-filled after its length word. The second retains an opaque 16-byte
+// carrier value at 8..24, with zero reserved words around it. The complete
+// inner image still passes the ordinary descriptor, span and RAM validation.
+func legacyExecutionPrefix(data []byte) bool {
+	return len(data) >= 33 &&
+		binary.LittleEndian.Uint32(data[:4]) == 32 &&
+		binary.LittleEndian.Uint32(data[4:8]) == 0 &&
+		binary.LittleEndian.Uint64(data[24:32]) == 0 &&
+		(data[32] == 1 || data[32] == 2)
 }

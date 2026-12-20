@@ -143,6 +143,23 @@ func TestInspectRawStandaloneSGS(t *testing.T) {
 	}
 }
 
+func TestInspectRawStandaloneSGSWithCarrierPrefix(t *testing.T) {
+	data := buildSGS(2, 32, []byte("Synthetic"), []byte{0x55})
+	binary.LittleEndian.PutUint32(data, 32)
+	copy(data[8:24], []byte{
+		0xf1, 0xc4, 0x15, 0xe7, 0x21, 0x43, 0x87, 0x5a,
+		0x3f, 0x47, 0x80, 0x3e, 0xcf, 0x9d, 0xac, 0x87,
+	})
+	pkg, err := Inspect(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg.Header.FormatVersion != 2 || pkg.Header.PrefixOffset != 32 ||
+		pkg.Header.Title != "Synthetic" || pkg.ManifestKind != ManifestNone {
+		t.Fatalf("unexpected carrier-prefixed metadata: %+v", pkg)
+	}
+}
+
 func TestInspectStandaloneRejectsUnprovenShapes(t *testing.T) {
 	nonzeroPrefix := buildSGS(1, 32, []byte("Synthetic"), []byte{1})
 	nonzeroPrefix[0] = 0x55
