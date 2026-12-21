@@ -127,9 +127,10 @@ func (m *pxoMachine) State() machinecore.State {
 	return m.state
 }
 
-func (m *pxoMachine) Start(ctx context.Context) error {
+func (m *pxoMachine) Start(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer faultOnPanic(&m.state, &err)
 	if m.closed {
 		return fmt.Errorf("PXO1 machine is closed")
 	}
@@ -215,9 +216,10 @@ func (m *pxoMachine) Reset(ctx context.Context) error {
 // FrameQuantum is the duration of one PXO handset frame in the product scheduler.
 func (*pxoMachine) FrameQuantum() time.Duration { return guest.WIPIFrameDuration }
 
-func (m *pxoMachine) StepFrame(ctx context.Context) error {
+func (m *pxoMachine) StepFrame(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer faultOnPanic(&m.state, &err)
 	if m.state != machinecore.StateRunning {
 		return fmt.Errorf("step frame from %s: %w", m.state, ErrInvalidState)
 	}
@@ -245,12 +247,14 @@ func (m *pxoMachine) StepFrame(ctx context.Context) error {
 	return nil
 }
 
-func (m *pxoMachine) QueueInput(event machinecore.InputEvent) error {
+func (m *pxoMachine) QueueInput(event machinecore.InputEvent) (err error) {
 	if err := event.Validate(); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A key that is already due reaches the guest here.
+	defer faultOnPanic(&m.state, &err)
 	if m.state != machinecore.StateRunning {
 		return fmt.Errorf("PXO1 input from %s: %w", m.state, ErrInvalidState)
 	}

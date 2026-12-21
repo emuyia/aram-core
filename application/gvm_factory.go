@@ -712,9 +712,10 @@ func (m *gvmMachine) State() machinecore.State {
 	return m.state
 }
 
-func (m *gvmMachine) Start(ctx context.Context) error {
+func (m *gvmMachine) Start(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.faultOnPanicLocked(&err)
 	if m.closed {
 		return cpu.ErrClosed
 	}
@@ -733,6 +734,21 @@ func (m *gvmMachine) Start(ctx context.Context) error {
 		return err
 	}
 	return m.runLocked(ctx)
+}
+
+// faultOnPanicLocked is faultOnPanic for this machine, which also reports its
+// last result: a diagnostic that reads it after a panic must not find the
+// dispatch before it. Entry points defer it after their unlock, so m.mu is
+// still held when it runs.
+func (m *gvmMachine) faultOnPanicLocked(err *error) {
+	value := recover()
+	if value == nil {
+		return
+	}
+	fault := guest.NewPanicError(value)
+	m.state = machinecore.StateFaulted
+	m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: fault}
+	*err = fault
 }
 
 // runOperationalLocked continues the current dispatch, or with a timer slot
@@ -832,9 +848,10 @@ func (m *gvmMachine) Pause() error {
 	return fmt.Errorf("pause from %s: %w", m.state, ErrInvalidState)
 }
 
-func (m *gvmMachine) Resume() error {
+func (m *gvmMachine) Resume() (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.faultOnPanicLocked(&err)
 	if m.closed {
 		return cpu.ErrClosed
 	}
@@ -890,9 +907,10 @@ func (m *gvmMachine) Reset(ctx context.Context) error {
 	return nil
 }
 
-func (m *gvmMachine) StepFrame(ctx context.Context) error {
+func (m *gvmMachine) StepFrame(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.faultOnPanicLocked(&err)
 	if m.closed {
 		return cpu.ErrClosed
 	}
@@ -1011,12 +1029,14 @@ func (m *gvmMachine) advanceGVMAudioLocked(delta time.Duration) error {
 	return nil
 }
 
-func (m *gvmMachine) QueueInput(event machinecore.InputEvent) error {
+func (m *gvmMachine) QueueInput(event machinecore.InputEvent) (err error) {
 	if err := event.Validate(); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A key that is already due is dispatched to the script here.
+	defer m.faultOnPanicLocked(&err)
 	if !m.operational || m.state != machinecore.StateRunning || m.vm == nil {
 		return ErrGVMInputUnavailable
 	}

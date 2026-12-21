@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
-	"runtime/debug"
-	"strings"
 	"time"
 
+	"github.com/mirusu400/aram-core/application/internal/guest"
 	machinecore "github.com/mirusu400/aram-core/core"
 	"github.com/mirusu400/aram-core/cpu"
 )
@@ -40,7 +38,7 @@ func (m *Machine) execute(run func() error) (err error) {
 	m.mu.Unlock()
 	defer func() {
 		if value := recover(); value != nil {
-			err = m.faultFromPanic(value, panicSite(), debug.Stack())
+			err = m.faultFromPanic(guest.NewPanicError(value))
 		}
 		err = m.finishExecution(err)
 	}()
@@ -51,50 +49,9 @@ func (m *Machine) execute(run func() error) (err error) {
 // index out of range, a nil dereference, or any other defect in the core
 // that a title managed to reach. The machine is left faulted, as it is after
 // a guest fault, and the caller gets this in place of a process that ends.
-type PanicError struct {
-	// Value is what was passed to panic.
-	Value any
-	// Site names the function and line that panicked, when the stack still
-	// showed it.
-	Site string
-	// Stack is the executing goroutine's stack at the panic.
-	Stack []byte
-}
-
-func (e *PanicError) Error() string {
-	if e.Site == "" {
-		return fmt.Sprintf("internal error during execution: %v", e.Value)
-	}
-	return fmt.Sprintf("internal error during execution: %v (%s)", e.Value, e.Site)
-}
-
-// Unwrap exposes a panic that carried an error, a runtime.Error included.
-func (e *PanicError) Unwrap() error {
-	err, _ := e.Value.(error)
-	return err
-}
-
-// panicSite names the frame that panicked. It must run in the deferred call
-// that recovered: the frames above it are the panicking ones until that call
-// returns.
-func panicSite() string {
-	var callers [64]uintptr
-	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
-	panicking := false
-	for {
-		frame, more := frames.Next()
-		switch {
-		case frame.Function == "runtime.gopanic":
-			panicking = true
-		case panicking && !strings.HasPrefix(frame.Function, "runtime."):
-			function := strings.TrimPrefix(frame.Function, "github.com/mirusu400/aram-core/")
-			return fmt.Sprintf("%s, line %d", function, frame.Line)
-		}
-		if !more {
-			return ""
-		}
-	}
-}
+// Every machine a Factory creates reports a panic under the entry points
+// that run guest code this way.
+type PanicError = guest.PanicError
 
 // executionPanicLockWait is how long a recovered execution waits for m.mu
 // before it concludes that the panic itself left the mutex locked.
@@ -125,8 +82,7 @@ func (m *Machine) lockAfterPanic() {
 	}
 }
 
-func (m *Machine) faultFromPanic(value any, site string, stack []byte) error {
-	fault := &PanicError{Value: value, Site: site, Stack: stack}
+func (m *Machine) faultFromPanic(fault *PanicError) error {
 	m.lockAfterPanic()
 	defer m.mu.Unlock()
 	m.state = machinecore.StateFaulted
@@ -140,10 +96,7 @@ func (m *Machine) faultFromPanic(value any, site string, stack []byte) error {
 // second panic in here is dropped: the machine is faulted either way.
 func (m *Machine) faultServicesAfterPanicLocked(message string) {
 	defer func() { _ = recover() }()
-	message = strings.ToValidUTF8(strings.ReplaceAll(message, "\x00", ""), "")
-	if len(message) > 1024 {
-		message = strings.ToValidUTF8(message[:1024], "")
-	}
+	message = guest.FaultMessage(message)
 	if m.wipi != nil && m.wipi.Services != nil {
 		_ = m.wipi.Services.Coordinator.Fault(
 			m.wipi.ServiceOwner,

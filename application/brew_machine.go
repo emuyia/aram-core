@@ -144,9 +144,10 @@ func (m *brewMachine) State() machinecore.State {
 	return m.state
 }
 
-func (m *brewMachine) Start(ctx context.Context) error {
+func (m *brewMachine) Start(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer faultOnPanic(&m.state, &err)
 	if m.closed {
 		return cpu.ErrClosed
 	}
@@ -293,9 +294,10 @@ func (m *brewMachine) Reset(ctx context.Context) error {
 	return nil
 }
 
-func (m *brewMachine) StepFrame(ctx context.Context) error {
+func (m *brewMachine) StepFrame(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer faultOnPanic(&m.state, &err)
 	if m.closed {
 		return cpu.ErrClosed
 	}

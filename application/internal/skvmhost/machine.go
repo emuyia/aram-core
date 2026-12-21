@@ -347,9 +347,10 @@ func (m *Machine) State() machinecore.State {
 	return m.state
 }
 
-func (m *Machine) start(ctx context.Context) error {
+func (m *Machine) start(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.faultOnPanicLocked(&err)
 	if m.closed {
 		return errors.New("Java machine is closed")
 	}
@@ -395,9 +396,10 @@ func (m *Machine) start(ctx context.Context) error {
 	return nil
 }
 
-func (m *Machine) Pause() error {
+func (m *Machine) Pause() (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.faultOnPanicLocked(&err)
 	if m.closed {
 		return errors.New("Java machine is closed")
 	}
@@ -438,9 +440,10 @@ func (m *Machine) Pause() error {
 	return nil
 }
 
-func (m *Machine) Resume() error {
+func (m *Machine) Resume() (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.faultOnPanicLocked(&err)
 	if m.closed {
 		return errors.New("Java machine is closed")
 	}
@@ -489,9 +492,10 @@ func (m *Machine) Resume() error {
 	return nil
 }
 
-func (m *Machine) Stop() error {
+func (m *Machine) Stop() (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.faultOnPanicLocked(&err)
 	if m.closed {
 		return errors.New("Java machine is closed")
 	}
@@ -600,9 +604,10 @@ func (m *Machine) Reset(ctx context.Context) error {
 	return nil
 }
 
-func (m *Machine) stepFrame(ctx context.Context) error {
+func (m *Machine) stepFrame(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.faultOnPanicLocked(&err)
 	if m.closed {
 		return errors.New("Java machine is closed")
 	}
@@ -1110,6 +1115,39 @@ func (m *Machine) faultLocked(cause error) error {
 		nil,
 	)
 	return cause
+}
+
+// faultOnPanicLocked turns a Go panic raised under an entry point into a
+// fault of the machine. Every entry point that runs guest code holds m.mu
+// through a deferred unlock and defers this after it, so this runs first and
+// the mutex is still held when it writes the state. Without it the panic
+// left the entry point: the process ended, or, under a caller that
+// recovered, the machine stayed "running" and refused every later frame
+// with nothing to say why (issue #697).
+//
+// It has to be the deferred call itself: recover works nowhere else.
+func (m *Machine) faultOnPanicLocked(err *error) {
+	value := recover()
+	if value == nil {
+		return
+	}
+	fault := guest.NewPanicError(value)
+	m.state = machinecore.StateFaulted
+	m.faultServicesAfterPanicLocked(fault.Error())
+	*err = fault
+}
+
+// faultServicesAfterPanicLocked tells the service coordinator what
+// faultLocked tells it. The services may be what panicked, so a second panic
+// in here is dropped: the machine is faulted either way.
+func (m *Machine) faultServicesAfterPanicLocked(message string) {
+	defer func() { _ = recover() }()
+	_ = m.services.Coordinator.Fault(
+		m.owner,
+		guest.FaultMessage(message),
+		m.services.Clock.Monotonic(),
+		nil,
+	)
 }
 
 // Services exposes the shared service container for tests and diagnostics.

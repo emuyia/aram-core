@@ -206,9 +206,10 @@ func (m *gnex32Machine) State() machinecore.State {
 	return m.state
 }
 
-func (m *gnex32Machine) Start(ctx context.Context) error {
+func (m *gnex32Machine) Start(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer faultOnPanic(&m.state, &err)
 	if m.closed {
 		return fmt.Errorf("GNEX32 machine is closed")
 	}
@@ -249,9 +250,11 @@ func (m *gnex32Machine) Resume() error {
 	return nil
 }
 
-func (m *gnex32Machine) Stop() error {
+func (m *gnex32Machine) Stop() (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Stop and Reset deliver the end event, which is guest code.
+	defer faultOnPanic(&m.state, &err)
 	if m.state == machinecore.StateEmpty {
 		return fmt.Errorf("stop from %s: %w", m.state, ErrInvalidState)
 	}
@@ -275,9 +278,10 @@ func (m *gnex32Machine) Stop() error {
 	return nil
 }
 
-func (m *gnex32Machine) Reset(ctx context.Context) error {
+func (m *gnex32Machine) Reset(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer faultOnPanic(&m.state, &err)
 	if m.closed {
 		return fmt.Errorf("GNEX32 machine is closed")
 	}
@@ -321,9 +325,10 @@ func (m *gnex32Machine) Reset(ctx context.Context) error {
 	return nil
 }
 
-func (m *gnex32Machine) StepFrame(ctx context.Context) error {
+func (m *gnex32Machine) StepFrame(ctx context.Context) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer faultOnPanic(&m.state, &err)
 	if m.state != machinecore.StateRunning {
 		return fmt.Errorf("step frame from %s: %w", m.state, ErrInvalidState)
 	}
@@ -340,12 +345,14 @@ func (m *gnex32Machine) StepFrame(ctx context.Context) error {
 	return nil
 }
 
-func (m *gnex32Machine) QueueInput(event machinecore.InputEvent) error {
+func (m *gnex32Machine) QueueInput(event machinecore.InputEvent) (err error) {
 	if err := event.Validate(); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A key is delivered to the guest here, not at the next frame.
+	defer faultOnPanic(&m.state, &err)
 	if m.state != machinecore.StateRunning {
 		return fmt.Errorf("GNEX32 input from %s: %w", m.state, ErrInvalidState)
 	}
@@ -680,13 +687,26 @@ func (m *gnex32Machine) endGNEX32Locked() error {
 	return nil
 }
 
-func (m *gnex32Machine) Close() error {
+func (m *gnex32Machine) Close() (result error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return nil
 	}
-	var result error
+	// Close delivers the end event as well. A panic under it still leaves
+	// the machine closed: nothing remains that a second Close could do, and
+	// one that met the same defect would only panic again.
+	defer func() {
+		value := recover()
+		if value == nil {
+			return
+		}
+		result = errors.Join(result, guest.NewPanicError(value))
+		m.releaseRuntimeAfterPanicLocked()
+		m.closed = true
+		m.state = machinecore.StateStopped
+		m.requestIDs.nextSession()
+	}()
 	if m.runtime != nil {
 		if err := m.endGNEX32Locked(); err != nil {
 			result = errors.Join(result, err)
@@ -702,6 +722,16 @@ func (m *gnex32Machine) Close() error {
 	m.state = machinecore.StateStopped
 	m.requestIDs.nextSession()
 	return result
+}
+
+// releaseRuntimeAfterPanicLocked lets go of what the runtime holds once a
+// panic has cut Close short. The runtime may be what panicked, so a second
+// panic in here is dropped.
+func (m *gnex32Machine) releaseRuntimeAfterPanicLocked() {
+	defer func() { _ = recover() }()
+	if m.runtime != nil {
+		_ = m.runtime.Close()
+	}
 }
 
 func (m *gnex32Machine) SourceInfo() machinecore.Source {
