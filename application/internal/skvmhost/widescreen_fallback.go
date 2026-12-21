@@ -126,11 +126,43 @@ func (m *Machine) recoverWidenedTitle(ctx context.Context, cause error) error {
 	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
 		return cause
 	}
+	fault, rebuilt, err := m.narrowWidenedTitle(cause)
+	if err != nil {
+		// The rebuild itself met a defect in the core. The machine is
+		// faulted; say so, and why it was being rebuilt.
+		return errors.Join(err, cause)
+	}
+	if !rebuilt {
+		return cause
+	}
+	if err := m.start(ctx); err != nil {
+		return fmt.Errorf("%w (at native width, after it %s)", err, fault)
+	}
+	return nil
+}
+
+// narrowWidenedTitle does the part of recoverWidenedTitle that needs m.mu:
+// it decides whether cause calls for the fallback and, if it does, replaces
+// the guest with a build at its native width. It reports what narrowed the
+// title and whether a rebuilt title now waits to be started.
+//
+// The mutex is released by a deferred unlock. This used to unlock by hand at
+// each return, so a panic while rebuilding unwound with the mutex locked and
+// every later call on the machine waited behind it (issue #697).
+func (m *Machine) narrowWidenedTitle(cause error) (fault string, rebuilt bool, err error) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer func() {
+		if err != nil {
+			// Only a panic ends here. The fallback is spent: the next frame
+			// must not walk into the same defect again.
+			m.widthFallback.drop()
+		}
+	}()
+	defer m.faultOnPanicLocked(&err)
 	fallback := &m.widthFallback
 	if m.closed || fallback.spec == nil || !fallback.startSaved {
-		m.mu.Unlock()
-		return cause
+		return "", false, nil
 	}
 	var reason string
 	if count, last, _ := m.vm.UncaughtExceptions(); cause != nil && m.state == machinecore.StateFaulted {
@@ -138,28 +170,20 @@ func (m *Machine) recoverWidenedTitle(ctx context.Context, cause error) error {
 	} else if cause == nil && count > 0 {
 		reason = "let an exception escape: " + last.Text
 	} else {
-		m.mu.Unlock()
-		return cause
+		return "", false, nil
 	}
 	spec, save := *fallback.spec, fallback.startSave
 	widened := int(m.services.Config.Device.ScreenWidth)
 	fallback.drop()
 	fallback.fault = fmt.Sprintf("%s, in a %d-pixel widescreen frame", reason, widened)
-	next, err := m.rebuildAtNativeWidthLocked(spec, save)
-	if err != nil {
+	next, buildErr := m.rebuildAtNativeWidthLocked(spec, save)
+	if buildErr != nil {
 		// The widened title keeps running as it was.
-		fallback.fault += fmt.Sprintf("; reload at native width: %v", err)
-		m.mu.Unlock()
-		return cause
+		fallback.fault += fmt.Sprintf("; reload at native width: %v", buildErr)
+		return "", false, nil
 	}
 	m.adoptRebuildLocked(next, widened)
-	fault := fallback.fault
-	m.mu.Unlock()
-
-	if err := m.start(ctx); err != nil {
-		return fmt.Errorf("%w (at native width, after it %s)", err, fault)
-	}
-	return nil
+	return fallback.fault, true, nil
 }
 
 // rebuildAtNativeWidthLocked builds spec at its native width with the storage

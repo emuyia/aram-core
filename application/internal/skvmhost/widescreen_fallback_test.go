@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"image"
 	"strings"
 	"testing"
@@ -269,4 +270,27 @@ func TestJavaTitleThatAlsoThrowsAtNativeWidthIsRebuiltOnce(t *testing.T) {
 	if m.ImageGeneration() != 1 || m.guestWidth() != 240 || m.Framebuffer().Bounds().Dx() != 568 {
 		t.Fatalf("generation=%d width=%d", m.ImageGeneration(), m.guestWidth())
 	}
+}
+
+// Rebuilding a widened title ran with the machine mutex locked and unlocked
+// by hand at each return. A panic there unwound with the mutex still locked,
+// and every later call on the machine waited behind it for good.
+func TestWidenedTitleRebuildPanicFaultsInsteadOfLeavingTheMutexLocked(t *testing.T) {
+	m := defectiveMachine(t)
+	m.state = machinecore.StateFaulted
+	m.widthFallback.spec = new(javaMachineSpec)
+	m.widthFallback.startSaved = true
+	cause := errors.New("the title faulted in its widened frame")
+
+	err := enterDefective(t, "recoverWidenedTitle", func() error {
+		return m.recoverWidenedTitle(context.Background(), cause)
+	})
+	returnsWithin(t, "State", func() { _ = m.State() })
+	if !errors.Is(err, cause) {
+		t.Errorf("recoverWidenedTitle = %v, which no longer reports why the title was being rebuilt", err)
+	}
+	if m.widthFallback.spec != nil {
+		t.Error("the fallback that panicked is still armed for the next frame")
+	}
+	expectFaultedByPanic(t, m, "recoverWidenedTitle", err, "skvm.(*VM).UncaughtExceptions")
 }
