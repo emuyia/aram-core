@@ -1362,21 +1362,27 @@ func raptorWIPIImportName(ordinal uint32) (string, bool) {
 		return "MC_grpGetStringWidth", true
 	case 233:
 		return "MC_grpCreateImage", true
-	// 234/235 continue the MC_grp image family past CreateImage. The LGT raptor
-	// veneer keeps the WIPIC_graphicInterface order (CreateImage +0x80,
-	// DestroyImage +0x84, DecodeNextImage +0x88), so the two ordinals after 233
-	// are DestroyImage and DecodeNextImage. 판타지포에버3 builds its menu artwork
-	// as images and pumps MC_grpDecodeNextImage once per frame; while the
-	// ordinal fell through to the unimplemented stub it returned 0
-	// (MC_GRP_FRAME_DONE, "another frame is pending"), so the title treated
-	// every finished still as an unfinished animation and left the body black
-	// behind the softkey bar. Leaving DestroyImage unmapped alongside it would
-	// also leak a graphics surface per image until the service's surface limit
-	// faulted, so both are routed to their existing public implementations.
-	case 234:
-		return "MC_grpDestroyImage", true
+	// 235 is MC_grpDestroyImage. The block does not keep the
+	// WIPIC_graphicInterface order here, where DestroyImage would be the slot
+	// straight after CreateImage: of the 42 corpus modules that import
+	// CreateImage (233), 41 import 235 with it and none imports 234 or 236.
+	// Across their 488 call sites nothing reads a result in the instructions
+	// that follow, and a result is all MC_grpDecodeNextImage is called for;
+	// 180 overwrite r0 first, and 27 of the modules store zero to the handle
+	// they passed straight after the call.
+	// 테일즈위버 이스핀편 releases a map's sprites this way, one call for each
+	// image it created. Read as DecodeNextImage the call released nothing, so
+	// every map change left its images behind; after a few dozen the runtime
+	// held all the images it can, CreateImage answered out of memory, and the
+	// title, which takes a sprite without a handle for one it has not loaded
+	// yet, loaded it again for every object on the map. That ran its own
+	// 400 KB arena over the allocator's bookkeeping behind it, and the next
+	// allocation handed memset an address that was never memory (#698).
+	//
+	// 234 and 236 stay unresolved: no title imports either, so nothing says
+	// what they are.
 	case 235:
-		return "MC_grpDecodeNextImage", true
+		return "MC_grpDestroyImage", true
 	// The 400 block is MC_FS in vtable order. 영웅서기3 pins every entry from
 	// its own call sites: open takes a name and a mode, write is reached
 	// through a helper that prints "===> FileWrite Error", close is called on
