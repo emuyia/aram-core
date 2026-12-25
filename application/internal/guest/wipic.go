@@ -76,8 +76,23 @@ func FontHeight(font uint32) int {
 	}
 }
 
+// PointInWIPIArc reports whether the point (dx, dy) from an arc's centre, in
+// screen coordinates with y growing downward, lies between the two angles
+// MC_grpDrawArc and MC_grpFillArc take. The arc starts at start and covers
+// sweep degrees from there. Zero is three o'clock and a positive sweep runs
+// counter-clockwise, a negative one clockwise.
+//
+// The WIPI specification says both in those words. That the second angle is
+// an extent and not an end is also what the SPH-W8300 does with it: its arc
+// routine scales both angles by 64 and adds the second to the first. The
+// direction shows in the titles. 지크2 rounds a rectangle's corners with
+// (90, 90) in the top left, (180, 90) in the bottom left, (0, 90) in the top
+// right and (270, 90) in the bottom right.
+//
+// The shared predicate counts clockwise, which on a screen is the same arc
+// mirrored top to bottom, so it is asked about the mirrored point.
 func PointInWIPIArc(dx, dy, start, sweep int) bool {
-	return shared.PointInArc(int64(dx), int64(dy), int32(start), int32(sweep))
+	return shared.PointInArc(int64(dx), -int64(dy), int32(start), int32(sweep))
 }
 
 const MaxStateContext = 1 << 20
