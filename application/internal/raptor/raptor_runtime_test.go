@@ -65,6 +65,9 @@ func TestRaptorWIPIImportsResolveToPublicCatalog(t *testing.T) {
 		209:   "MC_grpDrawLine",
 		210:   "MC_grpDrawRect",
 		211:   "MC_grpFillRect",
+		215:   "MC_grpCopyArea",
+		216:   "MC_grpDrawArc",
+		217:   "MC_grpFillArc",
 		222:   "MC_grpFlushLcd",
 		223:   "MC_grpGetPixelFromRGB",
 		225:   "MC_grpGetDisplayInfo",
@@ -138,8 +141,9 @@ func TestRaptorWIPIImportsResolveToPublicCatalog(t *testing.T) {
 			t.Errorf("Raptor import %d resolves to missing public API %q", ordinal, got)
 		}
 	}
-	// 234 and 236 sit either side of DestroyImage and no title imports them.
-	for _, ordinal := range []uint32{0, 234, 236} {
+	// 214 sits between DrawImage and CopyArea, 234 and 236 either side of
+	// DestroyImage, and no title imports any of them.
+	for _, ordinal := range []uint32{0, 214, 234, 236} {
 		if got, ok := raptorWIPIImportName(ordinal); ok || got != "" {
 			t.Errorf("unknown Raptor import %d = %q, %v; want empty, false", ordinal, got, ok)
 		}

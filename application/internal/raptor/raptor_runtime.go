@@ -1376,19 +1376,36 @@ func raptorWIPIImportName(ordinal uint32) (string, bool) {
 	case 211:
 		return "MC_grpFillRect", true
 	// The low MC_grp vtable indices align with the WIPI catalog byte offsets
-	// (ordinal = 200 + slot/4): CopyFrameBuffer 0x30, DrawImage 0x34, CopyArea
-	// 0x38, DrawArc 0x3c, FillArc 0x40, DrawString 0x44. 라그나로크 바이올렛
-	// renders every sprite through DrawImage (213); without it the draws were
-	// silently dropped and the screen stayed black.
+	// (ordinal = 200 + slot/4) as far as CopyFrameBuffer 0x30 and DrawImage
+	// 0x34. 라그나로크 바이올렛 renders every sprite through DrawImage (213);
+	// without it the draws were silently dropped and the screen stayed black.
 	case 212:
 		return "MC_grpCopyFrameBuffer", true
 	case 213:
 		return "MC_grpDrawImage", true
-	case 214:
-		return "MC_grpCopyArea", true
+	// The block runs one slot late from here on, which is what puts
+	// DrawString on 218: CopyArea, DrawArc and FillArc are 215, 216 and 217,
+	// and 214 is a slot none of the corpus's 103 modules imports.
+	//
+	// 215 takes a destination and a source corner, not angles. 판타지포에버3
+	// calls it with (dst, 0, 0, 240, 303, 0, 17, context), which moves the
+	// screen up by 17 rows.
+	//
+	// 216 and 217 take angles: where a call site passes constants for the
+	// sixth and seventh arguments they are multiples of 90, such as 0 and
+	// 360. 냐옹타이쿤2 has the two rounded rectangles that tell them apart.
+	// One draws its four corners through 216 and joins them with DrawLine
+	// (209); the other draws them through 217 and fills between them with
+	// FillRect (211). So 216 is the outline and 217 the fill.
+	//
+	// Read one slot early, the copy drew an arc instead of moving anything,
+	// every outline came out filled, and nothing a title filled through 217
+	// was drawn at all.
 	case 215:
-		return "MC_grpDrawArc", true
+		return "MC_grpCopyArea", true
 	case 216:
+		return "MC_grpDrawArc", true
+	case 217:
 		return "MC_grpFillArc", true
 	case 218:
 		return "MC_grpDrawString", true
