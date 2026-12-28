@@ -1,6 +1,12 @@
 package skvm
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	shared "github.com/mirusu400/aram-core/runtime"
+)
 
 // A MIDlet that never calls System.gc must still shed its temporaries, without
 // losing what only a static, or only the host, still names (issue #662).
@@ -80,5 +86,92 @@ func TestCollectIfGrownReclaimsLargeArraysBeforeTheObjectThreshold(t *testing.T)
 	if vm.arrayElementsSinceCollect != 0 || vm.arrayCollectAt != elements {
 		t.Fatalf("after collection: %d elements counted, next at %d; want 0 and %d",
 			vm.arrayElementsSinceCollect, vm.arrayCollectAt, elements)
+	}
+}
+
+func TestCollectIfGrownReclaimsTemporaryImageSurfaces(t *testing.T) {
+	vm, err := New(nil)
+	check(t, err)
+	const width, height = 512, 256
+	newImage := func() (uint32, shared.ServiceID) {
+		value := invokeTestNative(t, vm, "javax/microedition/lcdui/Image", "createImage", "(II)Ljavax/microedition/lcdui/Image;", 0, IntValue(width), IntValue(height))
+		reference := mustReference(t, value)
+		state, err := vm.image(reference)
+		check(t, err)
+		return reference, state.surface
+	}
+	kept, keptSurface := newImage()
+	vm.SetApplicationReference(kept)
+	var dropped shared.ServiceID
+	for range autoCollectNativeBytes / (width * height * 4) {
+		_, dropped = newImage()
+	}
+	check(t, vm.CollectIfGrown())
+	if vm.nativeBytesSinceCollect != 0 {
+		t.Fatalf("collection left native pressure at %d bytes", vm.nativeBytesSinceCollect)
+	}
+	if _, err := vm.services.Graphics.Descriptor(vm.serviceOwner, dropped); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("temporary surface: got %v, want not found", err)
+	}
+	_, err = vm.services.Graphics.Descriptor(vm.serviceOwner, keptSurface)
+	check(t, err)
+}
+
+func TestCollectIfGrownReclaimsResourceStreams(t *testing.T) {
+	vm, err := New(nil)
+	check(t, err)
+	const size = 1 << 20
+	check(t, vm.SetResourcesChecked(map[string][]byte{"large": []byte(strings.Repeat("a", size))}))
+	class := vm.NewObject("java/lang/Class", "java/lang/Object")
+	name := vm.NewString("/large")
+	open := func() uint32 {
+		value := invokeTestNative(t, vm, "java/lang/Class", "getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;", class, ReferenceValue(name))
+		return mustReference(t, value)
+	}
+	kept := open()
+	vm.SetApplicationReference(kept)
+	var dropped uint32
+	for range autoCollectNativeBytes / size {
+		dropped = open()
+	}
+	check(t, vm.CollectIfGrown())
+	if _, exists := vm.Object(dropped); exists {
+		t.Fatal("unreachable resource stream survived collection")
+	}
+	value := invokeTestNative(t, vm, "java/io/InputStream", "read", "()I", kept)
+	if value != IntValue('a') {
+		t.Fatalf("read from live resource stream: got %v, want 'a'", value)
+	}
+}
+
+func TestDecodedImagesAccountSharedSurfacesOnce(t *testing.T) {
+	vm, err := New(nil)
+	check(t, err)
+	data := testPNG(t, 0)
+	first, err := vm.newImage(data)
+	check(t, err)
+	vm.SetApplicationReference(first)
+	bytes := vm.nativeBytesSinceCollect
+	if bytes == 0 {
+		t.Fatal("decoded image did not account for its surface")
+	}
+	_, err = vm.newImage(data)
+	check(t, err)
+	if vm.nativeBytesSinceCollect != bytes {
+		t.Fatalf("asset cache hit accounted shared pixels again: %d → %d", bytes, vm.nativeBytesSinceCollect)
+	}
+	check(t, vm.collectGarbage())
+	_, err = vm.newImage(data)
+	check(t, err)
+	if vm.nativeBytesSinceCollect != 0 {
+		t.Fatal("live shared surfaces were counted again after collection")
+	}
+	saved, err := vm.MarshalBinary()
+	check(t, err)
+	check(t, vm.UnmarshalBinary(saved))
+	_, err = vm.newImage(data)
+	check(t, err)
+	if vm.nativeBytesSinceCollect != 0 {
+		t.Fatal("restored shared surfaces were counted again after a cache hit")
 	}
 }

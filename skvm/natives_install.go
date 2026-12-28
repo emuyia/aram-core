@@ -55,7 +55,8 @@ func (vm *VM) installCoreNatives() {
 			if !ok {
 				return ReferenceValue(0), true, nil
 			}
-			stream := &inputStreamState{data: append([]byte(nil), data...)}
+			// The package read already returned a copy owned by this stream.
+			stream := &inputStreamState{data: data}
 			return ReferenceValue(vm.NewObject("java/io/InputStream", stream)), true, nil
 		},
 	)

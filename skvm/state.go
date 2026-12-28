@@ -874,10 +874,12 @@ func (vm *VM) buildCandidate(
 	if err := candidate.validateReferences(); err != nil {
 		return nil, err
 	}
-	// Native aliases have been resolved; the index is not serialized and cannot
-	// retain references or payloads from the VM that is being replaced.
+	// Rebuild the indexes from the restored heap after resolving native aliases.
 	for reference, object := range candidate.heap {
 		candidate.indexThreadObject(reference, object)
+		if image, ok := object.Native.(*imageState); ok && image.asset != 0 {
+			candidate.trackDecodedImage(image.asset)
+		}
 	}
 	candidate.rebuildActiveTextInput()
 	return candidate, nil

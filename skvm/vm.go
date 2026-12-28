@@ -137,6 +137,8 @@ type VM struct {
 	// the last collection, and arrayCollectAt is how many of them earn the
 	// next one. See CollectIfGrown.
 	arrayElementsSinceCollect int
+	nativeBytesSinceCollect   uint64
+	accountedImageAssets      map[shared.ServiceID]struct{}
 	arrayCollectAt            int
 	// referencesReused is set once nextReference has run off the end of the
 	// 32-bit space and started again, or a restored state shows that it had.
@@ -622,6 +624,7 @@ func (vm *VM) NewObject(class string, native any) uint32 {
 		Native: native,
 	}
 	vm.indexThreadObject(reference, vm.heap[reference])
+	vm.accountNativeStream(native)
 	return reference
 }
 

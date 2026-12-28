@@ -35,7 +35,7 @@ func (vm *VM) installDataIONatives() {
 			}
 			return Value{}, false, vm.setNative(
 				receiver,
-				&inputStreamState{data: append([]byte(nil), data...)},
+				&inputStreamState{data: data},
 			)
 		},
 	)

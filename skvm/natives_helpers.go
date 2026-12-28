@@ -13,10 +13,8 @@ import (
 )
 
 // withCollectRetry runs an allocation, and when it fails because a host table
-// is full, collects and runs it once more. Between frames SKVM collects by
-// object count alone, which says nothing of a host table, so a title that
-// decodes images as it plays filled the 1024-surface table with images nothing referenced any
-// more and died. A VM allocates, collects, retries, and only then gives up.
+// is full, collects and runs it once more. A title can exhaust a table during
+// a frame or with many small objects below the automatic collection budget.
 func (vm *VM) withCollectRetry(allocate func() error) error {
 	return vm.withCollectRetryPreserving(nil, allocate)
 }
@@ -49,6 +47,9 @@ func (vm *VM) newImage(data []byte) (uint32, error) {
 			if infoErr != nil {
 				_ = vm.services.Assets.Release(vm.serviceOwner, asset)
 				return 0, infoErr
+			}
+			if vm.trackDecodedImage(asset) {
+				vm.accountNativeBytes(uint64(info.Width) * uint64(info.Height) * 4 * uint64(len(info.Frames)))
 			}
 			state := &imageState{
 				width:   int(info.Width),
@@ -85,6 +86,7 @@ func (vm *VM) newImageState(width, height int) (*imageState, error) {
 	}); err != nil {
 		return nil, err
 	}
+	vm.accountNativeBytes(uint64(int32(width)) * uint64(int32(height)) * 4)
 	return &imageState{
 		width:   width,
 		height:  height,
@@ -468,6 +470,7 @@ func (vm *VM) setNative(reference uint32, native any) error {
 	}
 	object.Native = native
 	vm.indexThreadObject(reference, object)
+	vm.accountNativeStream(native)
 	return nil
 }
 

@@ -810,11 +810,13 @@ func (vm *VM) refreshSocketInput(state *inputStreamState) error {
 	default:
 		return fmt.Errorf("object %d is not a stream connection", state.connection)
 	}
+	oldCapacity := cap(state.data)
 	if state.offset != 0 {
 		state.data = append([]byte(nil), state.data[state.offset:]...)
 		state.offset = 0
 	}
 	state.data = append(state.data, data...)
+	vm.accountNativeBytes(uint64(max(0, cap(state.data)-oldCapacity)))
 	return nil
 }
 

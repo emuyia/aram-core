@@ -25,6 +25,11 @@ const autoCollectMinimumObjects = 65536
 // Value whatever its Java type, so this is 64 MiB of host memory.
 const autoCollectArrayElements = 4 << 20
 
+// Native image surfaces and input buffers are held outside the Java arrays.
+// Collect at a frame boundary after 32 MiB of new backing storage, even when
+// there are too few Java objects to trigger a collection by themselves.
+const autoCollectNativeBytes = 32 << 20
+
 // CollectIfGrown collects once the heap has doubled since the last collection.
 // Most MIDlets never call System.gc, so without it every temporary String,
 // array and exception a title made stayed for the whole session: the heap
@@ -39,10 +44,34 @@ const autoCollectArrayElements = 4 << 20
 // collection too, once as much has been allocated as survived the last one.
 func (vm *VM) CollectIfGrown() error {
 	if len(vm.heap) < max(vm.collectAt, autoCollectMinimumObjects) &&
-		vm.arrayElementsSinceCollect < max(vm.arrayCollectAt, autoCollectArrayElements) {
+		vm.arrayElementsSinceCollect < max(vm.arrayCollectAt, autoCollectArrayElements) &&
+		vm.nativeBytesSinceCollect < autoCollectNativeBytes {
 		return nil
 	}
 	return vm.collectGarbage()
+}
+
+func (vm *VM) accountNativeBytes(size uint64) {
+	vm.nativeBytesSinceCollect = min(autoCollectNativeBytes, vm.nativeBytesSinceCollect+size)
+}
+
+func (vm *VM) accountNativeStream(native any) {
+	if stream, ok := native.(*inputStreamState); ok && stream != nil {
+		vm.accountNativeBytes(uint64(cap(stream.data)))
+	}
+}
+
+// Decoding the same asset again can return a retained service ID. Count the
+// frame surfaces once, even when multiple Java images refer to the asset.
+func (vm *VM) trackDecodedImage(id shared.ServiceID) bool {
+	if _, accounted := vm.accountedImageAssets[id]; accounted {
+		return false
+	}
+	if vm.accountedImageAssets == nil {
+		vm.accountedImageAssets = make(map[shared.ServiceID]struct{})
+	}
+	vm.accountedImageAssets[id] = struct{}{}
+	return true
 }
 
 // SetApplicationReference names the MIDlet instance after a state restore,
@@ -348,6 +377,12 @@ func (vm *VM) collectGarbageWithRoots(extraRoots []uint32) error {
 	vm.collectAt = 2 * len(vm.heap)
 	vm.arrayCollectAt = liveArrayElements
 	vm.arrayElementsSinceCollect = 0
+	vm.nativeBytesSinceCollect = 0
+	for id := range vm.accountedImageAssets {
+		if vm.services.Registry.Validate(id, vm.serviceOwner, shared.KindImage) != nil {
+			delete(vm.accountedImageAssets, id)
+		}
+	}
 	return nil
 }
 
