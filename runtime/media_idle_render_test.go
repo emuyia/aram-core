@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -12,14 +13,20 @@ func idleRenderMedia(t *testing.T, seconds ...int) (*Media, []ServiceID) {
 	t.Helper()
 	media, err := NewMedia(NewRegistry(64), DefaultMediaLimits())
 	check(t, err)
+	return media, addIdleRenderClips(t, media, seconds...)
+}
+
+func addIdleRenderClips(t *testing.T, media *Media, seconds ...int) []ServiceID {
+	t.Helper()
 	clips := make([]ServiceID, len(seconds))
 	for index, length := range seconds {
-		clips[index], err = media.CreateClip(1, "audio/midi", 0)
+		clip, err := media.CreateClip(1, "audio/midi", 0)
 		check(t, err)
-		_, err = media.Append(1, clips[index], longSMFScore(length, 1+index%3))
+		_, err = media.Append(1, clip, longSMFScore(length, 1+index%3))
 		check(t, err)
+		clips[index] = clip
 	}
-	return media, clips
+	return clips
 }
 
 // playFor plays a clip for the given time and returns what was mixed.
@@ -181,36 +188,66 @@ func TestMediaDropsUnownedCacheEntriesFirst(t *testing.T) {
 	}
 }
 
-// The budget applies by itself as clips start and stop.
-func TestMediaAppliesTheIdleRenderBudgetWhenAClipStarts(t *testing.T) {
-	const tunes = 6
-	lengths := make([]int, tunes)
-	for index := range lengths {
-		lengths[index] = 44 + index // distinct scores, about 4M samples each
-	}
-	media, clips := idleRenderMedia(t, lengths...)
+func TestMediaAppliesTheIdleRenderBudgetWhenScoresFinish(t *testing.T) {
+	media, clips := idleRenderMedia(t, 44, 45, 46, 47, 48)
 	for _, clip := range clips {
-		playFor(t, media, clip, 1, 55*time.Second)
+		check(t, media.Play(1, clip, 1))
 	}
-	idleSamples := func() int {
-		idle := 0
-		for _, clip := range clips[1:] {
-			idle += renderedSamples(media, clip)
-		}
-		return idle
-	}
-	if before := idleSamples(); before <= maxSMAFDecodeCacheSamples {
-		t.Fatalf("test setup: five finished scores hold %d samples, within the budget", before)
-	}
+	check(t, media.Advance(0, 55*time.Second, NewEventBus(64, 64)))
+	checkFinishedScoreBudget(t, media, clips)
+}
 
-	check(t, media.Play(1, clips[0], 1))
-	if idle := idleSamples(); idle > maxSMAFDecodeCacheSamples {
-		t.Fatalf("idle renders hold %d samples, over the budget of %d", idle, maxSMAFDecodeCacheSamples)
+func TestServicesTrimsFinishedScoreRendersOnlyAfterCommit(t *testing.T) {
+	config := DefaultConfig()
+	config.Limits.MaxEvents = 5
+	services, err := NewServices(config)
+	check(t, err)
+	media := services.Media
+	clips := addIdleRenderClips(t, media, 44, 45, 46, 47, 48)
+	for _, clip := range clips {
+		check(t, media.Play(1, clip, 1))
 	}
-	if renderedSamples(media, clips[1]) != 0 {
+	timer, err := services.Timers.Define(1, "due")
+	check(t, err)
+	check(t, services.Timers.Set(timer, 1, time.Second, 0, 0))
+	if err := services.Advance(1, 55*time.Second); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("advance with one event too many = %v", err)
+	}
+	retained := 0
+	for _, clip := range clips {
+		info, err := media.Info(1, clip)
+		check(t, err)
+		if info.State != ClipPlaying || info.Position != 0 || media.clips[clip].idleSince != 0 {
+			t.Fatalf("failed advance changed clip playback: %+v", info)
+		}
+		retained += renderedSamples(media, clip)
+	}
+	if retained <= maxSMAFDecodeCacheSamples || media.idleSequence != 0 {
+		t.Fatalf("failed advance retained %d samples and advanced idle sequence to %d", retained, media.idleSequence)
+	}
+	check(t, services.Timers.Cancel(timer, 1))
+	check(t, services.Advance(1, 55*time.Second))
+	checkFinishedScoreBudget(t, media, clips)
+}
+
+func checkFinishedScoreBudget(t *testing.T, media *Media, clips []ServiceID) {
+	t.Helper()
+	retained := 0
+	for _, clip := range clips {
+		info, err := media.Info(1, clip)
+		check(t, err)
+		if info.State != ClipStopped {
+			t.Fatalf("clip %v did not finish: %+v", clip, info)
+		}
+		retained += renderedSamples(media, clip)
+	}
+	if retained > maxSMAFDecodeCacheSamples {
+		t.Fatalf("finished scores retain %d samples, budget %d", retained, maxSMAFDecodeCacheSamples)
+	}
+	if renderedSamples(media, clips[0]) != 0 {
 		t.Fatal("the score idle the longest kept its render")
 	}
-	if renderedSamples(media, clips[tunes-1]) == 0 {
+	if renderedSamples(media, clips[len(clips)-1]) == 0 {
 		t.Fatal("the most recently finished score was released")
 	}
 }

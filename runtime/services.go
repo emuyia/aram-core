@@ -367,8 +367,9 @@ func (s *Services) Advance(owner OwnerID, delta time.Duration) error {
 	s.rbTimers.timers = s.rbTimers.timers[:0]
 	s.Media.captureAdvance(&s.rbMedia)
 	// Rollback references are only valid for this transaction. The storage
-	// can be reused without retaining clips destroyed between ticks.
+	// can be reused without retaining clips or event payloads between ticks.
 	defer clear(s.rbMedia.clips)
+	defer clear(eventState.Events)
 	s.Device.captureAdvance(&s.rbDevice)
 	s.Replay.captureAdvance(&s.rbReplay)
 	if s.Replay.Mode() == ReplayPlayback {
@@ -385,11 +386,12 @@ func (s *Services) Advance(owner OwnerID, delta time.Duration) error {
 		return err
 	}
 	now := s.Clock.Monotonic()
-	if err := s.Media.advanceLocked(
+	scoreCompleted, err := s.Media.advanceLocked(
 		time.Duration(clockState.MonotonicNanos),
 		now,
 		s.Events,
-	); err != nil {
+	)
+	if err != nil {
 		s.restoreAdvance(clockState, eventState)
 		return err
 	}
@@ -408,6 +410,9 @@ func (s *Services) Advance(owner OwnerID, delta time.Duration) error {
 	if err := s.Replay.RecordAdvance(owner, time.Duration(clockState.MonotonicNanos), delta); err != nil {
 		s.restoreAdvance(clockState, eventState)
 		return err
+	}
+	if scoreCompleted {
+		s.Media.releaseIdleScoreRenders(maxSMAFDecodeCacheSamples, maxResumableScoreSamples)
 	}
 	return nil
 }

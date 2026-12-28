@@ -234,6 +234,71 @@ func TestEventInputAndTimersHaveDeterministicOrdering(t *testing.T) {
 	}
 }
 
+func TestEventPopReadyClearsTheVacatedSlot(t *testing.T) {
+	bus := NewEventBus(2, 8)
+	_, err := bus.Enqueue(Event{Kind: EventApplication, Data: []byte("first")})
+	check(t, err)
+	_, err = bus.Enqueue(Event{Kind: EventApplication, Data: []byte("second")})
+	check(t, err)
+	backing := bus.events
+	if event, ok := bus.PopReady(0); !ok || string(event.Data) != "first" {
+		t.Fatalf("first event = %+v, ready %v", event, ok)
+	}
+	if event, ok := bus.Peek(); !ok || string(event.Data) != "second" {
+		t.Fatalf("remaining event = %+v, present %v", event, ok)
+	}
+	if backing[1].Data != nil {
+		t.Fatal("vacated slot still owns an event payload")
+	}
+	if event, ok := bus.PopReady(0); !ok || string(event.Data) != "second" {
+		t.Fatalf("second event = %+v, ready %v", event, ok)
+	}
+	if backing[0].Data != nil {
+		t.Fatal("empty queue still owns an event payload")
+	}
+}
+
+func TestEventSnapshotIntoClearsDiscardedSlots(t *testing.T) {
+	bus := NewEventBus(2, 8)
+	_, err := bus.Enqueue(Event{Kind: EventApplication, Data: []byte("first")})
+	check(t, err)
+	_, err = bus.Enqueue(Event{Kind: EventApplication, Data: []byte("second")})
+	check(t, err)
+	var snapshot EventBusState
+	bus.SnapshotInto(&snapshot)
+	backing := snapshot.Events
+	bus.PopReady(0)
+	bus.SnapshotInto(&snapshot)
+	if len(snapshot.Events) != 1 || string(snapshot.Events[0].Data) != "second" {
+		t.Fatalf("reused snapshot = %+v", snapshot.Events)
+	}
+	if backing[1].Data != nil {
+		t.Fatal("shorter snapshot retained the old payload")
+	}
+	bus.PopReady(0)
+	bus.SnapshotInto(&snapshot)
+	if len(snapshot.Events) != 0 || backing[0].Data != nil {
+		t.Fatal("empty snapshot retained the old payload")
+	}
+}
+
+func TestAdvanceReleasesRollbackPayloads(t *testing.T) {
+	s, err := NewServices(DefaultConfig())
+	check(t, err)
+	_, err = s.Events.Enqueue(Event{Kind: EventApplication, Data: []byte("data")})
+	check(t, err)
+	check(t, s.Advance(1, time.Millisecond))
+	event, ok := s.Events.PopReady(time.Millisecond)
+	if !ok || string(event.Data) != "data" {
+		t.Fatal("lost live event payload")
+	}
+	for _, saved := range s.rbEvents.Events {
+		if saved.Data != nil {
+			t.Fatal("transaction retained the consumed payload")
+		}
+	}
+}
+
 // TestHeldKeyCannotFillTheEventQueue covers what random key fuzzing found on
 // 창세기전 크로우2: the title's own key handler had not returned, so no input
 // could be delivered, and the auto-repeat generator kept appending behind the

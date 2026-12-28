@@ -578,8 +578,9 @@ func (a *schw830Audio) compactQueuedAudio() {
 		a.queued = a.queued[:0]
 		a.queuedHead = 0
 	} else if a.queuedHead >= 32 && a.queuedHead*2 >= len(a.queued) {
-		copy(a.queued, a.queued[a.queuedHead:])
-		a.queued = a.queued[:len(a.queued)-a.queuedHead]
+		active := copy(a.queued, a.queued[a.queuedHead:])
+		clear(a.queued[active:])
+		a.queued = a.queued[:active]
 		a.queuedHead = 0
 	}
 }

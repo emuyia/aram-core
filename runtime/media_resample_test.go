@@ -359,7 +359,7 @@ func BenchmarkMediaResampledAdvance(b *testing.B) {
 
 	// Warm the reusable mixer buffers and the global reconstruction kernel so
 	// the benchmark measures steady-state frame mixing rather than setup.
-	if err := media.advanceLocked(0, step, bus); err != nil {
+	if _, err := media.advanceLocked(0, step, bus); err != nil {
 		b.Fatal(err)
 	}
 	media.queuedPCM16 = media.queuedPCM16[:0]
@@ -370,7 +370,7 @@ func BenchmarkMediaResampledAdvance(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		if err := media.advanceLocked(at, at+step, bus); err != nil {
+		if _, err := media.advanceLocked(at, at+step, bus); err != nil {
 			b.Fatal(err)
 		}
 		media.queuedPCM16 = media.queuedPCM16[:0]

@@ -200,6 +200,7 @@ func (b *EventBus) PopReady(now time.Duration) (Event, bool) {
 	}
 	event := b.events[0]
 	copy(b.events, b.events[1:])
+	b.events[len(b.events)-1] = Event{}
 	b.events = b.events[:len(b.events)-1]
 	event.Data = cloneBytes(event.Data)
 	return event, true
@@ -262,7 +263,11 @@ func (b *EventBus) SnapshotInto(dst *EventBusState) {
 	dst.MaxEvents = b.maxEvents
 	dst.MaxEventData = b.maxEventData
 	dst.NextSequence = b.nextSequence
-	dst.Events = append(dst.Events[:0], b.events...)
+	events := append(dst.Events[:0], b.events...)
+	if len(events) < len(dst.Events) {
+		clear(dst.Events[len(events):])
+	}
+	dst.Events = events
 }
 
 func (b *EventBus) Restore(state EventBusState) error {

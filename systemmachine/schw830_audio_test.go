@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mirusu400/aram-core/cpu"
+	aramruntime "github.com/mirusu400/aram-core/runtime"
 	"github.com/mirusu400/aram-core/system"
 )
 
@@ -18,6 +19,39 @@ const (
 	schw830TestCommand      = uint32(0x0020)
 	schw830TestClock        = uint64(1_000_000)
 )
+
+func TestSCHW830AudioCompactionClearsConsumedPCMReferences(t *testing.T) {
+	audio := &schw830Audio{generation: 1}
+	const chunks = 64
+	for index := range chunks {
+		audio.publish(aramruntime.AudioBuffer{
+			SampleRate: 8_000,
+			Channels:   1,
+			PCM16:      []int16{int16(index)},
+		}, time.Duration(index)*10*time.Millisecond)
+	}
+	backing := audio.queued
+	for index := range chunks / 2 {
+		chunk := audio.drain()
+		if len(chunk.PCM16) != 1 || chunk.PCM16[0] != int16(index) {
+			t.Fatalf("drained chunk %d: %+v", index, chunk)
+		}
+	}
+	if audio.queuedHead != 0 || len(audio.queued) != chunks/2 {
+		t.Fatalf("queue head = %d, length = %d after compaction", audio.queuedHead, len(audio.queued))
+	}
+	for _, chunk := range backing[len(audio.queued):] {
+		if chunk.PCM16 != nil {
+			t.Fatal("compacted queue retained PCM in the vacated tail")
+		}
+	}
+	for index := chunks / 2; index < chunks; index++ {
+		chunk := audio.drain()
+		if len(chunk.PCM16) != 1 || chunk.PCM16[0] != int16(index) {
+			t.Fatalf("drained chunk %d: %+v", index, chunk)
+		}
+	}
+}
 
 func TestSCHW830AudioDecodesFirmwareSelectedScore(t *testing.T) {
 	audio, command := newSCHW830TestAudio(t, 7, 0)

@@ -750,20 +750,25 @@ func (m *Media) Advance(start, end time.Duration, bus *EventBus) error {
 		// raises no event, so there is nothing to undo and no reason to copy
 		// every clip's source first. Adapters that call this every tick paid
 		// for that copy through all the silence of a session.
-		return m.advanceLocked(start, end, bus)
+		_, err := m.advanceLocked(start, end, bus)
+		return err
 	}
-	// As in Services.Advance, only playback cursors and the output queue
-	// can change. In particular, immutable encoded and decoded clips stay put.
+	// Snapshot playback state before advancing. Discard idle renders only
+	// after committing so rollback can keep using them.
 	var mediaBefore mediaAdvanceState
 	m.captureAdvance(&mediaBefore)
 	var busBefore EventBusState
 	bus.SnapshotInto(&busBefore)
 	droppedBefore := m.dropped
-	if err := m.advanceLocked(start, end, bus); err != nil {
+	scoreCompleted, err := m.advanceLocked(start, end, bus)
+	if err != nil {
 		m.restoreAdvance(&mediaBefore)
 		_ = bus.Restore(busBefore)
 		m.dropped = droppedBefore
 		return err
+	}
+	if scoreCompleted {
+		m.releaseIdleScoreRenders(maxSMAFDecodeCacheSamples, maxResumableScoreSamples)
 	}
 	return nil
 }
@@ -773,11 +778,11 @@ func (m *Media) Advance(start, end time.Duration, bus *EventBus) error {
 // (media and the event bus included) for its per-frame transaction, so it calls
 // this directly to avoid cloning the event queue and clip sources twice every
 // frame — that duplicate snapshot dominated per-frame allocation. On error it
-// leaves partial state; the caller (public Advance or Services.Advance) owns the
-// restore. Standalone callers use the public Advance wrapper above.
-func (m *Media) advanceLocked(start, end time.Duration, bus *EventBus) error {
+// leaves partial state for the caller to restore. It reports completed scores
+// so the caller can discard idle renders after committing the advance.
+func (m *Media) advanceLocked(start, end time.Duration, bus *EventBus) (bool, error) {
 	if start < 0 || end < start || bus == nil {
-		return fmt.Errorf("%w: invalid media advance", ErrInvalidArgument)
+		return false, fmt.Errorf("%w: invalid media advance", ErrInvalidArgument)
 	}
 	delta := end - start
 	voices := m.playbackVoices()
@@ -793,7 +798,7 @@ func (m *Media) advanceLocked(start, end time.Duration, bus *EventBus) error {
 			if clip.waitingForData {
 				continue
 			}
-			return fmt.Errorf("%w: playing clip has no decoder", ErrMediaUnsupported)
+			return false, fmt.Errorf("%w: playing clip has no decoder", ErrMediaUnsupported)
 		}
 		activeDecoded = true
 		if !clip.muted && !m.globalMute && clip.volume != 0 && m.globalVolume != 0 {
@@ -802,16 +807,16 @@ func (m *Media) advanceLocked(start, end time.Duration, bus *EventBus) error {
 	}
 	if !activeDecoded {
 		m.outputRemainder = 0
-		return nil
+		return false, nil
 	}
 	rate := uint64(m.limits.OutputSampleRate)
 	if uint64(delta) > (math.MaxUint64-m.outputRemainder)/rate {
-		return fmt.Errorf("%w: media output frame count overflow", ErrLimitExceeded)
+		return false, fmt.Errorf("%w: media output frame count overflow", ErrLimitExceeded)
 	}
 	numerator := m.outputRemainder + uint64(delta)*rate
 	frameCount := numerator / uint64(time.Second)
 	if frameCount > uint64(math.MaxInt) {
-		return fmt.Errorf("%w: media advance exceeds host limits", ErrLimitExceeded)
+		return false, fmt.Errorf("%w: media advance exceeds host limits", ErrLimitExceeded)
 	}
 	// The mixer retains the newest MaxQueuedSamples samples. Frames older than
 	// that window cannot survive this advance, so they are neither mixed nor
@@ -885,15 +890,17 @@ func (m *Media) advanceLocked(start, end time.Duration, bus *EventBus) error {
 	m.dropped += firstFrame * uint64(m.limits.OutputChannels)
 	m.queueOutput(mixed, start, end, firstFrame, audible)
 	m.outputRemainder = numerator % uint64(time.Second)
+	scoreCompleted := false
 	for _, clip := range voices {
 		if clip.state != ClipPlaying || clip.decoded == nil || clip.decoded.duration <= 0 {
 			continue
 		}
 		if err := m.advanceClipTimeline(clip, frameCount, frameOffset, timelineStart, bus); err != nil {
-			return err
+			return false, err
 		}
+		scoreCompleted = scoreCompleted || (clip.state == ClipStopped && clip.decoded.smaf != nil)
 	}
-	return nil
+	return scoreCompleted, nil
 }
 
 // retainedFrames reports how many output frames fit in the retention window.
@@ -935,6 +942,7 @@ func (m *Media) Drain() AudioBuffer {
 // diagnostic total it always has.
 type mediaAdvanceState struct {
 	outputRemainder  uint64
+	idleSequence     uint64
 	queuedPCM16      []int16
 	queuedAudioSpans []mediaAudioSpan
 	untimedSamples   int
@@ -949,12 +957,14 @@ type mediaClipAdvanceState struct {
 	position       time.Duration
 	state          ClipPlaybackState
 	remainingPlays int32
+	idleSince      uint64
 }
 
 // captureAdvance records what an advance may change, reusing destination's
 // buffers.
 func (m *Media) captureAdvance(destination *mediaAdvanceState) {
 	destination.outputRemainder = m.outputRemainder
+	destination.idleSequence = m.idleSequence
 	destination.queuedPCM16 = append(
 		destination.queuedPCM16[:0],
 		m.queuedPCM16...,
@@ -971,6 +981,7 @@ func (m *Media) captureAdvance(destination *mediaAdvanceState) {
 			position:       clip.position,
 			state:          clip.state,
 			remainingPlays: clip.remainingPlays,
+			idleSince:      clip.idleSince,
 		})
 	}
 	if m.bgmVoice != nil && m.bgmVoice.state == ClipPlaying {
@@ -979,6 +990,7 @@ func (m *Media) captureAdvance(destination *mediaAdvanceState) {
 			position:       m.bgmVoice.position,
 			state:          m.bgmVoice.state,
 			remainingPlays: m.bgmVoice.remainingPlays,
+			idleSince:      m.bgmVoice.idleSince,
 		})
 	}
 }
@@ -986,6 +998,7 @@ func (m *Media) captureAdvance(destination *mediaAdvanceState) {
 // restoreAdvance puts back what captureAdvance recorded.
 func (m *Media) restoreAdvance(saved *mediaAdvanceState) {
 	m.outputRemainder = saved.outputRemainder
+	m.idleSequence = saved.idleSequence
 	m.queuedPCM16 = append(m.queuedPCM16[:0], saved.queuedPCM16...)
 	m.queuedAudioSpans = append(m.queuedAudioSpans[:0], saved.queuedAudioSpans...)
 	m.untimedSamples = saved.untimedSamples
@@ -993,6 +1006,7 @@ func (m *Media) restoreAdvance(saved *mediaAdvanceState) {
 		clip.clip.position = clip.position
 		clip.clip.state = clip.state
 		clip.clip.remainingPlays = clip.remainingPlays
+		clip.clip.idleSince = clip.idleSince
 	}
 }
 
@@ -1266,8 +1280,9 @@ type idleScoreRender struct {
 // Past resumeBudget the ones stopped part-way follow. Renders that a playing
 // or paused clip or the music voice reads are never touched.
 //
-// It runs when a clip starts or stops. Renders only grow while something
-// plays, so between two calls the excess is at most what was playing.
+// It runs when a clip starts or stops, including scores finishing naturally.
+// Renders only grow while something plays, so between two calls the excess
+// is at most what was playing.
 func (m *Media) releaseIdleScoreRenders(restartBudget, resumeBudget int) {
 	// Most titles never come near the budget. This sum counts a shared
 	// render once per clip, so it can only overstate.
