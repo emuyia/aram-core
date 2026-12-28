@@ -15,27 +15,29 @@ import (
 )
 
 func (m *Machine) runRaptorStart(ctx context.Context) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	if m.closed {
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.ErrClosed
 	}
 	switch m.state {
 	case machinecore.StateReady, machinecore.StatePaused:
 	default:
 		state := m.state
-		m.mu.Unlock()
+		guard.unlock()
 		return fmt.Errorf("execute Raptor application from %s: %w", state, ErrInvalidState)
 	}
 	runtime := m.raptor
 	m.state = machinecore.StateRunning
 	if err := m.wipi.BeginServiceExecution(); err != nil {
 		m.state = machinecore.StateFaulted
-		m.mu.Unlock()
+		guard.unlock()
 		return err
 	}
 	m.execution.initializing = true
-	m.mu.Unlock()
+	guard.unlock()
 
 	var (
 		result cpu.Result
@@ -149,27 +151,29 @@ func (m *Machine) raptorFrameVisible() bool {
 }
 
 func (m *Machine) stepRaptorFrame(ctx context.Context) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	started := m.raptor != nil && m.raptor.Started
 	hasCallbackTask := started && len(m.raptor.CallbackTasks) != 0
-	m.mu.Unlock()
+	guard.unlock()
 	if !started {
 		if err := m.runRaptorStart(ctx); err != nil {
 			return err
 		}
 	}
-	m.mu.Lock()
+	guard.lock()
 	if m.execution.target != machinecore.StateEmpty {
-		m.mu.Unlock()
+		guard.unlock()
 		return nil
 	}
 	if m.raptor != nil {
 		if err := m.raptor.ServiceAuthCompletion(); err != nil {
-			m.mu.Unlock()
+			guard.unlock()
 			return err
 		}
 	}
-	m.mu.Unlock()
+	guard.unlock()
 	if hasCallbackTask {
 		// A callback that spans frames still advances guest time by one video
 		// quantum per frame: titles that implement a fixed delay as a busy
@@ -191,9 +195,9 @@ func (m *Machine) stepRaptorFrame(ctx context.Context) error {
 	if err != nil || stopped {
 		return err
 	}
-	m.mu.Lock()
+	guard.lock()
 	hasCallbackTask = len(m.raptor.CallbackTasks) != 0
-	m.mu.Unlock()
+	guard.unlock()
 	if hasCallbackTask {
 		return m.stepRaptorCallbackTask(ctx, callbackResult.Instructions)
 	}
@@ -205,10 +209,10 @@ func (m *Machine) stepRaptorFrame(ctx context.Context) error {
 		return m.finishRaptorCall(javaResult, javaErr, javaResult.Instructions)
 	}
 	if ranJava {
-		m.mu.Lock()
+		guard.lock()
 		m.lastResult = javaResult
 		m.state = machinecore.StatePaused
-		m.mu.Unlock()
+		guard.unlock()
 	}
 	if m.raptor.Clet.Paint == 0 {
 		// A Java title has no Clet paint entry; its card is repainted here
@@ -218,7 +222,7 @@ func (m *Machine) stepRaptorFrame(ctx context.Context) error {
 		}
 		return nil
 	}
-	m.mu.Lock()
+	guard.lock()
 	runtime := m.raptor
 	bounds := m.frame.Bounds()
 	runtime.CallbackTasks = append(runtime.CallbackTasks, &raptorrt.CallbackTask{
@@ -232,7 +236,7 @@ func (m *Machine) stepRaptorFrame(ctx context.Context) error {
 			},
 		},
 	})
-	m.mu.Unlock()
+	guard.unlock()
 	return m.stepRaptorCallbackTask(ctx, callbackResult.Instructions)
 }
 
@@ -260,18 +264,20 @@ func (m *Machine) stepRaptorCallbackTask(
 	ctx context.Context,
 	precedingInstructions uint64,
 ) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	if m.closed {
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.ErrClosed
 	}
 	if m.raptor == nil || len(m.raptor.CallbackTasks) == 0 {
-		m.mu.Unlock()
+		guard.unlock()
 		return nil
 	}
 	if m.state != machinecore.StatePaused && m.state != machinecore.StateReady {
 		state := m.state
-		m.mu.Unlock()
+		guard.unlock()
 		return fmt.Errorf("resume Raptor callback from %s: %w", state, ErrInvalidState)
 	}
 	budget := max(m.frameRunBudget, uint64(1))
@@ -286,10 +292,10 @@ func (m *Machine) stepRaptorCallbackTask(
 	m.state = machinecore.StateRunning
 	if err := m.wipi.BeginServiceExecution(); err != nil {
 		m.state = machinecore.StateFaulted
-		m.mu.Unlock()
+		guard.unlock()
 		return err
 	}
-	m.mu.Unlock()
+	guard.unlock()
 
 	var (
 		result           cpu.Result
@@ -298,9 +304,9 @@ func (m *Machine) stepRaptorCallbackTask(
 		safepointYielded bool
 	)
 	for range callbackLimit {
-		m.mu.Lock()
+		guard.lock()
 		if m.execution.target != machinecore.StateEmpty || m.raptor == nil || len(m.raptor.CallbackTasks) == 0 {
-			m.mu.Unlock()
+			guard.unlock()
 			break
 		}
 		taskIndex := raptorRunnableCallbackTaskIndex(
@@ -311,7 +317,7 @@ func (m *Machine) stepRaptorCallbackTask(
 		if taskIndex != 0 && !task.HasContext() {
 			task.Stack = raptorrt.CallbackPreemptionStack
 		}
-		m.mu.Unlock()
+		guard.unlock()
 
 		slice := budget - spent
 		if spent >= budget {
@@ -325,12 +331,12 @@ func (m *Machine) stepRaptorCallbackTask(
 		}
 		spent += result.Instructions
 		if completed {
-			m.mu.Lock()
+			guard.lock()
 			m.raptor.CallbackTasks = removeRaptorCallbackTask(
 				m.raptor.CallbackTasks,
 				task,
 			)
-			m.mu.Unlock()
+			guard.unlock()
 		}
 		if callErr != nil || !completed || result.Reason == cpu.StopExited {
 			break
@@ -354,9 +360,9 @@ func (m *Machine) stepRaptorCallbackTask(
 		if spent >= budget {
 			break
 		}
-		m.mu.Lock()
+		guard.lock()
 		presented := m.wipi.Stats.PresentCount != presentations
-		m.mu.Unlock()
+		guard.unlock()
 		if presented {
 			break
 		}
@@ -608,16 +614,18 @@ func (m *Machine) resumeRaptorInvalidDraw(result *cpu.Result) {
 // overwrite the suspended callback; the next frame restores it and re-checks
 // the condition it was polling.
 func (m *Machine) stepRaptorJavaAfterSafepoint(ctx context.Context) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	runtime := m.raptor
 	if m.execution.target != machinecore.StateEmpty || runtime == nil || runtime.Java == nil {
-		m.mu.Unlock()
+		guard.unlock()
 		return nil
 	}
 	if runtime.Java.Host != nil {
 		runtime.Java.Host.TickMS = runtime.Public.TickMS
 	}
-	m.mu.Unlock()
+	guard.unlock()
 
 	result, ranJava, err := m.stepRaptorJavaTask(ctx)
 	if err != nil {
@@ -626,10 +634,10 @@ func (m *Machine) stepRaptorJavaAfterSafepoint(ctx context.Context) error {
 	if !ranJava {
 		return nil
 	}
-	m.mu.Lock()
+	guard.lock()
 	m.lastResult = result
 	m.state = machinecore.StatePaused
-	m.mu.Unlock()
+	guard.unlock()
 	return nil
 }
 

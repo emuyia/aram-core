@@ -123,11 +123,15 @@ func TestCloseInsideExecutionDefersRelease(t *testing.T) {
 	started := time.Now()
 	check(t, m.execute(func() error {
 		err := m.Close()
+		if !errors.Is(err, ErrClosePending) {
+			t.Fatalf("self-Close = %v, want pending", err)
+		}
 		if backend.closed.Load() {
 			t.Error("self-Close released the active CPU")
 		}
-		return err
+		return nil
 	}))
+	check(t, m.Close())
 	if elapsed := time.Since(started); elapsed > closeRunWait+time.Second {
 		t.Fatalf("Close waited %s for itself", elapsed)
 	}
@@ -262,5 +266,42 @@ func TestRaptorPauseSavesInterruptedPaint(t *testing.T) {
 	check(t, m.Resume())
 	if len(m.raptor.CallbackTasks) != 0 {
 		t.Fatal("paint restarted instead of resuming at the saved PC")
+	}
+}
+
+type failingCloseBackend struct {
+	cpu.Backend
+	entered, release chan struct{}
+	err              error
+}
+
+func (b *failingCloseBackend) Close() error {
+	close(b.entered)
+	<-b.release
+	return errors.Join(b.Backend.Close(), b.err)
+}
+
+func TestCloseWaitersShareTeardownResult(t *testing.T) {
+	m := newSyntheticMachine(t)
+	b := &failingCloseBackend{m.cpu, make(chan struct{}), make(chan struct{}), errors.New("close failed")}
+	m.cpu = b
+	results := make(chan error, 2)
+	go func() { results <- m.Close() }()
+	<-b.entered
+	go func() { results <- m.Close() }()
+	select {
+	case err := <-results:
+		close(b.release)
+		t.Fatalf("early close result %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(b.release)
+	for range 2 {
+		if err := <-results; !errors.Is(err, b.err) {
+			t.Fatalf("Close = %v", err)
+		}
+	}
+	if err := m.Close(); !errors.Is(err, b.err) {
+		t.Fatalf("repeated Close = %v", err)
 	}
 }

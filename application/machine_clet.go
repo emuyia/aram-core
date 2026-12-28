@@ -184,13 +184,15 @@ const cletStartupFrameLimit = 64
 // A Clet returns from startClet after arming a timer, so the first screen
 // belongs to a later callback; the product Start command should reach it.
 func (m *Machine) startClet(ctx context.Context) error {
+	guard := executionGuard{machine: m}
+	defer guard.release()
 	if err := m.stepCletFrame(ctx); err != nil {
 		return err
 	}
 	for range cletStartupFrameLimit {
-		m.mu.Lock()
+		guard.lock()
 		done := m.execution.target != machinecore.StateEmpty || m.state != machinecore.StatePaused || m.wipi.Stats.PresentCount != 0
-		m.mu.Unlock()
+		guard.unlock()
 		if done {
 			return nil
 		}
@@ -204,9 +206,11 @@ func (m *Machine) startClet(ctx context.Context) error {
 // stepCletFrame runs one video quantum of a Clet: startClet on the first
 // frame, then whatever timers and input came due.
 func (m *Machine) stepCletFrame(ctx context.Context) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	started := m.clet.started
-	m.mu.Unlock()
+	guard.unlock()
 	if !started {
 		return m.runCletStart(ctx)
 	}
@@ -215,32 +219,33 @@ func (m *Machine) stepCletFrame(ctx context.Context) error {
 }
 
 func (m *Machine) runCletStart(ctx context.Context) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	if m.closed {
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.ErrClosed
 	}
 	switch m.state {
 	case machinecore.StateReady, machinecore.StatePaused:
 	default:
 		state := m.state
-		m.mu.Unlock()
+		guard.unlock()
 		return fmt.Errorf("start Clet from %s: %w", state, ErrInvalidState)
 	}
 	procedure := m.clet.entries.Start
 	m.state = machinecore.StateRunning
 	if err := m.wipi.BeginServiceExecution(); err != nil {
 		m.state = machinecore.StateFaulted
-		m.mu.Unlock()
+		guard.unlock()
 		return err
 	}
 	m.execution.initializing = true
-	m.mu.Unlock()
+	guard.unlock()
 
 	result, _, err := m.invokeWIPICallback(ctx, wipirt.GuestCallback{Procedure: procedure})
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	guard.lock()
 	m.execution.initializing = false
 	m.lastResult = result
 	switch {

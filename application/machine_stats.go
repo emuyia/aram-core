@@ -141,20 +141,22 @@ func (m *Machine) RenderFirstFrame(ctx context.Context) error {
 }
 
 func (m *Machine) renderFirstFrame(ctx context.Context) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	if m.closed {
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.ErrClosed
 	}
 	if m.minigame == nil {
-		m.mu.Unlock()
+		guard.unlock()
 		return fmt.Errorf("render first frame: title runtime is unavailable")
 	}
 	switch m.state {
 	case machinecore.StateReady, machinecore.StatePaused:
 	default:
 		state := m.state
-		m.mu.Unlock()
+		guard.unlock()
 		return fmt.Errorf("execute from %s: %w", state, ErrInvalidState)
 	}
 	runtime := m.minigame
@@ -162,16 +164,15 @@ func (m *Machine) renderFirstFrame(ctx context.Context) error {
 	if m.wipi != nil {
 		if err := m.wipi.BeginServiceExecution(); err != nil {
 			m.state = machinecore.StateFaulted
-			m.mu.Unlock()
+			guard.unlock()
 			return err
 		}
 	}
-	m.mu.Unlock()
+	guard.unlock()
 
 	err := runtime.RenderFirstFrame(ctx)
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	guard.lock()
 	if err != nil {
 		if errors.Is(err, cpu.ErrStopped) ||
 			errors.Is(err, context.Canceled) ||

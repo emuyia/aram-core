@@ -89,9 +89,6 @@ func expectPanicFault(t *testing.T, machine *Machine, err error, value, site str
 // hand. A panic there used to unwind into finishExecution, which locked the
 // mutex its own goroutine still held and never returned (issue #689).
 func TestMachinePanicWhileHoldingItsMutexFaultsInsteadOfDeadlocking(t *testing.T) {
-	defer func(previous time.Duration) { executionPanicLockWait = previous }(executionPanicLockWait)
-	executionPanicLockWait = 50 * time.Millisecond
-
 	machine := newSyntheticMachine(t)
 	check(t, machine.Start(context.Background()))
 	machine.cpu = &panickingBackend{Backend: machine.cpu, onReadRegister: true}
@@ -111,7 +108,7 @@ func TestMachinePanicDuringARunFaultsTheMachine(t *testing.T) {
 	started := time.Now()
 	var err error
 	mustReturn(t, "Resume", func() { err = machine.Resume() })
-	if waited := time.Since(started); waited > executionPanicLockWait/2 {
+	if waited := time.Since(started); waited > time.Second/2 {
 		t.Errorf("a panic outside the mutex waited %v for it", waited)
 	}
 	expectPanicFault(t, machine, err, "index out of range", "panickingBackend).Run")
@@ -119,4 +116,33 @@ func TestMachinePanicDuringARunFaultsTheMachine(t *testing.T) {
 	if !errors.As(err, &runtimeError) {
 		t.Errorf("error %v does not unwrap to the runtime error that was raised", err)
 	}
+}
+
+func TestExecutionPanicWaitsForAnotherLockHolder(t *testing.T) {
+	m := newSyntheticMachine(t)
+	running, proceed := make(chan struct{}), make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		result <- m.execute(func() error {
+			close(running)
+			<-proceed
+			panic("execution without lock")
+		})
+	}()
+	<-running
+	m.mu.Lock()
+	close(proceed)
+	// Exceed the old one-second ownership guess. Recovery must still wait.
+	select {
+	case err := <-result:
+		t.Fatalf("recovery took a lock held by another goroutine: %v", err)
+	case <-time.After(1100 * time.Millisecond):
+	}
+	m.mu.Unlock()
+	mustReturn(t, "panic recovery", func() {
+		var fault *PanicError
+		if err := <-result; !errors.As(err, &fault) {
+			t.Errorf("panic result: %v", err)
+		}
+	})
 }

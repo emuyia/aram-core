@@ -54,7 +54,7 @@ func (m *Machine) DebugMemoryRegions(limit int) []DebugMemoryRegion {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.state != machinecore.StateFaulted || m.cpu == nil {
+	if m.execution.active || m.closed || m.state != machinecore.StateFaulted || m.cpu == nil {
 		return nil
 	}
 	if limit <= 0 {
@@ -120,13 +120,8 @@ func (m *Machine) DebugSnapshot(maxEntries int) DebugSnapshot {
 	snapshot := DebugSnapshot{
 		Runtime:   machineRuntimeName(m),
 		State:     m.state.String(),
-		CPU:       guest.NewDebugCPUSnapshot(m.cpu),
 		GuestLog:  guest.NewDebugLogSnapshot(nil, 0, limit),
 		HostTrace: guest.NewDebugLogSnapshot(nil, 0, limit),
-	}
-	if measured, ok := m.cpu.(cpu.ExecutionStatisticsBackend); ok {
-		execution := measured.ExecutionStatistics()
-		snapshot.Execution = &execution
 	}
 	m.audioMu.Lock()
 	snapshot.Audio = &DebugAudioSnapshot{
@@ -137,6 +132,16 @@ func (m *Machine) DebugSnapshot(maxEntries int) DebugSnapshot {
 		PublishedDropped: m.publishedAudioDropped,
 	}
 	m.audioMu.Unlock()
+	// The running guest mutates CPU registers, logs, task slices and media
+	// outside m.mu. Only report published fields until it yields.
+	if m.execution.active || m.closed {
+		return snapshot
+	}
+	snapshot.CPU = guest.NewDebugCPUSnapshot(m.cpu)
+	if measured, ok := m.cpu.(cpu.ExecutionStatisticsBackend); ok {
+		execution := measured.ExecutionStatistics()
+		snapshot.Execution = &execution
+	}
 	if m.ktf != nil && m.ktf.Services != nil && m.ktf.Services.Media != nil {
 		snapshot.Audio.MediaDroppedSamples = m.ktf.Services.Media.DroppedSamples()
 	} else if m.wipi != nil && m.wipi.Services != nil && m.wipi.Services.Media != nil {

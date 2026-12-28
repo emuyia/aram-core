@@ -121,22 +121,24 @@ func (m *Machine) noteWidenedStart() {
 // recoverWidenedFault reloads a title that faulted in a widened frame at its
 // native width and starts it again. Any other error is returned unchanged.
 func (m *Machine) recoverWidenedFault(ctx context.Context, cause error) error {
+	guard := executionGuard{machine: m}
+	defer guard.release()
 	if cause == nil || errors.Is(cause, context.Canceled) ||
 		errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, cpu.ErrClosed) {
 		return cause
 	}
-	m.mu.Lock()
+	guard.lock()
 	if m.closed || m.state != machinecore.StateFaulted ||
 		m.widthFallback.application == nil || !m.widthFallback.startSaved ||
 		m.widthFallback.fault != "" || !m.widenedPastNativeLocked() {
-		m.mu.Unlock()
+		guard.unlock()
 		return cause
 	}
 	data := m.widthFallback.application
 	widened := m.frame.Bounds().Dx()
 	m.widthFallback.application = nil
 	m.widthFallback.fault = fmt.Sprintf("faulted in a %d-pixel widescreen frame: %v", widened, cause)
-	m.mu.Unlock()
+	guard.unlock()
 
 	if err := m.reloadAtNativeWidth(ctx, data); err != nil {
 		return fmt.Errorf("%w; reload at native width: %v", cause, err)
@@ -152,30 +154,32 @@ func (m *Machine) recoverWidenedFault(ctx context.Context, cause error) error {
 // fresh CPU backend at the title's native width, keeping the output as wide
 // as it was.
 func (m *Machine) reloadAtNativeWidth(ctx context.Context, data []byte) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	output := m.presentationBounds().Dx()
 	source := m.source
 	resources := m.widthFallback.resources
 	startSave := m.widthFallback.startSave
 	hadSaveData := m.hasSaveData
 	raptor := m.raptor
-	m.mu.Unlock()
+	guard.unlock()
 
 	// The faulted guest is discarded; failures tearing it down change nothing
 	// about the reload.
 	if raptor != nil {
 		_ = raptor.DestroyRaptorJava()
 	}
-	m.mu.Lock()
+	guard.lock()
 	m.destroyGuestServicesLocked()
-	m.mu.Unlock()
+	guard.unlock()
 	_ = m.cpu.Close()
 
 	backend := m.newCPU()
 	if backend == nil {
 		return machinecore.ErrBackendUnavailable
 	}
-	m.mu.Lock()
+	guard.lock()
 	m.cpu = backend
 	m.wipi, m.minigame, m.ktf, m.raptor, m.clet = nil, nil, nil, nil, nil
 	m.ktfStarted = false
@@ -196,7 +200,7 @@ func (m *Machine) reloadAtNativeWidth(ctx context.Context, data []byte) error {
 	m.beginAudioGeneration(0)
 	m.widthFallback.generation++
 	m.requestIDs.nextSession()
-	m.mu.Unlock()
+	guard.unlock()
 
 	source.ReaderAt = bytes.NewReader(data)
 	source.Size = int64(len(data))
@@ -206,10 +210,10 @@ func (m *Machine) reloadAtNativeWidth(ctx context.Context, data []byte) error {
 	if err := m.ImportSaveData(startSave); err != nil {
 		return err
 	}
-	m.mu.Lock()
+	guard.lock()
 	m.hasSaveData = hadSaveData
 	m.dropWidthFallbackLocked()
-	m.mu.Unlock()
+	guard.unlock()
 	m.applyAudioMixMode()
 	return nil
 }

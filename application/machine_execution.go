@@ -20,7 +20,7 @@ type machineExecution struct {
 	startedAt    time.Duration
 	target       machinecore.State
 	done         chan struct{} // allocated only on interruption
-	closeErr     error
+	mixAtStart   bool
 }
 
 func (m *Machine) execute(run func() error) (err error) {
@@ -34,6 +34,7 @@ func (m *Machine) execute(run func() error) (err error) {
 		return fmt.Errorf("execution already in progress: %w", ErrInvalidState)
 	}
 	m.execution.active = true
+	m.execution.mixAtStart = m.audioMixMode
 	m.execution.startedAt = m.guestTimeLocked()
 	m.mu.Unlock()
 	defer func() {
@@ -53,37 +54,33 @@ func (m *Machine) execute(run func() error) (err error) {
 // that run guest code this way.
 type PanicError = guest.PanicError
 
-// executionPanicLockWait is how long a recovered execution waits for m.mu
-// before it concludes that the panic itself left the mutex locked.
-var executionPanicLockWait = time.Second
+// An execution can drop the machine lock around a backend call and take it
+// again several times. Each such function defers release on its own guard.
+// A panic then unwinds exactly the lock it acquired, even if a different
+// goroutine is holding the machine lock during recovery (issue #689).
+type executionGuard struct {
+	machine *Machine
+	held    bool
+}
 
-// lockAfterPanic returns with m.mu held, whoever held it before.
-//
-// Much of an execution runs with m.mu locked and unlocked by hand, so a
-// panic in such a stretch unwinds with the mutex still locked. Nothing
-// records who holds it, and the two cases look alike from here: either this
-// goroutine left it locked, or another one is inside a short call of its
-// own. While an execution is active every other holder only reads a field
-// or copies a frame (saving and loading state are refused), so it lets go
-// within microseconds. A mutex still locked after executionPanicLockWait was
-// left by the panic, and this goroutine carries on as its holder.
-//
-// Before this, finishExecution locked a mutex its own goroutine still held.
-// That never returns: the emulation stopped without a message, and every
-// call that needs the machine, the frontend's included, waited behind it
-// (issue #689).
-func (m *Machine) lockAfterPanic() {
-	deadline := time.Now().Add(executionPanicLockWait)
-	for !m.mu.TryLock() {
-		if !time.Now().Before(deadline) {
-			return
-		}
-		time.Sleep(time.Millisecond)
+func (g *executionGuard) lock() {
+	g.machine.mu.Lock()
+	g.held = true
+}
+
+func (g *executionGuard) unlock() {
+	g.held = false
+	g.machine.mu.Unlock()
+}
+
+func (g *executionGuard) release() {
+	if g.held {
+		g.unlock()
 	}
 }
 
 func (m *Machine) faultFromPanic(fault *PanicError) error {
-	m.lockAfterPanic()
+	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.state = machinecore.StateFaulted
 	m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: fault}
@@ -125,6 +122,10 @@ func interruptedSlice(reason cpu.StopReason, err error) bool {
 func (m *Machine) finishExecution(err error) error {
 	m.mu.Lock()
 	target, done := m.execution.target, m.execution.done
+	if m.execution.mixAtStart != m.audioMixMode && !m.closed {
+		m.applyAudioMixMode()
+		m.beginAudioGeneration(m.guestTimeLocked())
+	}
 	m.execution = machineExecution{}
 	closing := m.closed
 	// Keep the stop reason and PC, and return context errors to the caller.
@@ -148,10 +149,7 @@ func (m *Machine) finishExecution(err error) error {
 	}
 	m.mu.Unlock()
 	if closing {
-		closeErr := m.closeResources()
-		m.mu.Lock()
-		m.execution.closeErr = closeErr
-		m.mu.Unlock()
+		m.completeClose()
 	}
 	if done != nil {
 		close(done)
@@ -215,26 +213,35 @@ func (m *Machine) repeatStop(done <-chan struct{}) {
 // when it unwinds.
 const closeRunWait = 2 * time.Second
 
+// ErrClosePending means Close requested shutdown but the execution or
+// cleanup has not finished. A later Close waits for the same result.
+var ErrClosePending = errors.New("machine shutdown still pending")
+
 func (m *Machine) Close() error {
 	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return nil
+	if !m.closed {
+		m.closed = true
+		m.closeDone = make(chan struct{})
+		if !m.execution.active {
+			m.mu.Unlock()
+			return m.completeClose()
+		}
+		_ = m.interruptLocked(machinecore.StateStopped)
 	}
-	m.closed = true
-	if !m.execution.active {
-		m.mu.Unlock()
-		return m.closeResources()
-	}
-	_ = m.interruptLocked(machinecore.StateStopped)
-	done := m.execution.done
+	done := m.closeDone
 	m.mu.Unlock()
 	select {
 	case <-done:
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		return m.execution.closeErr
+		return m.closeErr
 	case <-time.After(closeRunWait):
-		return nil
+		return ErrClosePending
 	}
+}
+
+// Exactly one caller owns teardown. Closing closeDone publishes its result
+// to all waiters, including callers that timed out and came back later.
+func (m *Machine) completeClose() error {
+	m.closeErr = m.closeResources()
+	close(m.closeDone)
+	return m.closeErr
 }

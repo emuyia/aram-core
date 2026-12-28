@@ -18,32 +18,34 @@ import (
 )
 
 func (m *Machine) runSlice(ctx context.Context, frame bool) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	if m.closed {
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.ErrClosed
 	}
 	switch m.state {
 	case machinecore.StateReady, machinecore.StatePaused:
 	default:
 		state := m.state
-		m.mu.Unlock()
+		guard.unlock()
 		return fmt.Errorf("execute from %s: %w", state, ErrInvalidState)
 	}
 	if m.execution.target != machinecore.StateEmpty {
-		m.mu.Unlock()
+		guard.unlock()
 		return nil
 	}
 	pc, err := m.cpu.ReadRegister(cpu.RegisterPC)
 	if err != nil {
 		m.state = machinecore.StateFaulted
-		m.mu.Unlock()
+		guard.unlock()
 		return err
 	}
 	cpsr, err := m.cpu.ReadRegister(cpu.RegisterCPSR)
 	if err != nil {
 		m.state = machinecore.StateFaulted
-		m.mu.Unlock()
+		guard.unlock()
 		return err
 	}
 	mode := cpu.ModeARM
@@ -58,16 +60,15 @@ func (m *Machine) runSlice(ctx context.Context, frame bool) error {
 	if m.wipi != nil {
 		if err := m.wipi.BeginServiceExecution(); err != nil {
 			m.state = machinecore.StateFaulted
-			m.mu.Unlock()
+			guard.unlock()
 			return err
 		}
 	}
-	m.mu.Unlock()
+	guard.unlock()
 
 	result := m.runWIPISlice(ctx, pc, mode, budget, true)
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	guard.lock()
 	requestedState := m.execution.target
 	if result.Err == nil {
 		switch {
@@ -270,16 +271,18 @@ func (m *Machine) pumpWIPICallbacks(
 	ctx context.Context,
 	elapsed time.Duration,
 ) (cpu.Result, bool, error) {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	if m.closed {
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.Result{}, false, cpu.ErrClosed
 	}
 	switch m.state {
 	case machinecore.StateReady, machinecore.StatePaused:
 	default:
 		state := m.state
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.Result{}, false, fmt.Errorf(
 			"pump WIPI callbacks from %s: %w",
 			state,
@@ -287,11 +290,11 @@ func (m *Machine) pumpWIPICallbacks(
 		)
 	}
 	if err := ctx.Err(); err != nil {
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.Result{}, false, err
 	}
 	if m.execution.target != machinecore.StateEmpty {
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.Result{}, true, nil
 	}
 	previousState := m.state
@@ -299,7 +302,7 @@ func (m *Machine) pumpWIPICallbacks(
 	if err := m.wipi.BeginServiceExecution(); err != nil {
 		m.state = machinecore.StateFaulted
 		m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.Result{Reason: cpu.StopFault, Err: err}, false, err
 	}
 	callbacks := append([]wipirt.GuestCallback(nil), m.wipi.PendingCallbacks...)
@@ -324,7 +327,7 @@ func (m *Machine) pumpWIPICallbacks(
 				0,
 				err.Error(),
 			)
-			m.mu.Unlock()
+			guard.unlock()
 			return cpu.Result{Reason: cpu.StopFault, Err: err}, false, err
 		}
 	}
@@ -337,7 +340,7 @@ func (m *Machine) pumpWIPICallbacks(
 		m.state = machinecore.StateFaulted
 		m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
 		_ = m.wipi.FinishServiceExecution(m.state, 0, err.Error())
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.Result{Reason: cpu.StopFault, Err: err}, false, err
 	}
 	m.publishAudioFromMedia(m.wipi.Services.Media, audioStart)
@@ -365,7 +368,7 @@ func (m *Machine) pumpWIPICallbacks(
 					m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
 					_ = m.wipi.FinishServiceExecution(m.state, 0, err.Error())
 					result := m.lastResult
-					m.mu.Unlock()
+					guard.unlock()
 					return result, false, err
 				}
 				continue
@@ -424,7 +427,7 @@ func (m *Machine) pumpWIPICallbacks(
 				m.state = machinecore.StateFaulted
 				m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
 				_ = m.wipi.FinishServiceExecution(m.state, 0, err.Error())
-				m.mu.Unlock()
+				guard.unlock()
 				return cpu.Result{Reason: cpu.StopFault, Err: err}, false, err
 			}
 			if timer.Callback != 0 {
@@ -491,7 +494,7 @@ func (m *Machine) pumpWIPICallbacks(
 		}
 		callbacks = nil
 	}
-	m.mu.Unlock()
+	guard.unlock()
 
 	var callbackResult cpu.Result
 	var callbackErr error
@@ -505,9 +508,9 @@ func (m *Machine) pumpWIPICallbacks(
 		}
 		// Stop can arrive between callbacks, before the next Run resets its
 		// backend stop flag. Leave that callback and the rest of the batch queued.
-		m.mu.Lock()
+		guard.lock()
 		interrupted := m.execution.target != machinecore.StateEmpty
-		m.mu.Unlock()
+		guard.unlock()
 		if interrupted {
 			callbackErr = cpu.ErrStopped
 			callbackResult.Reason, callbackResult.Err = cpu.StopRequested, callbackErr
@@ -534,8 +537,7 @@ func (m *Machine) pumpWIPICallbacks(
 		}
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	guard.lock()
 	if callbackErr != nil {
 		m.lastResult = callbackResult
 		if interruptedSlice(callbackResult.Reason, callbackErr) {

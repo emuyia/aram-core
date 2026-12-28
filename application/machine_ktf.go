@@ -15,20 +15,22 @@ import (
 )
 
 func (m *Machine) runKTFSlice(ctx context.Context, elapsed time.Duration) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	if m.closed {
-		m.mu.Unlock()
+		guard.unlock()
 		return cpu.ErrClosed
 	}
 	switch m.state {
 	case machinecore.StateReady, machinecore.StatePaused:
 	default:
 		state := m.state
-		m.mu.Unlock()
+		guard.unlock()
 		return fmt.Errorf("execute KTF application from %s: %w", state, ErrInvalidState)
 	}
 	if elapsed < 0 {
-		m.mu.Unlock()
+		guard.unlock()
 		return fmt.Errorf("advance KTF clock: negative elapsed time %s", elapsed)
 	}
 	runtime := m.ktf
@@ -43,7 +45,7 @@ func (m *Machine) runKTFSlice(ctx context.Context, elapsed time.Duration) error 
 	if _, err := runtime.Services.Coordinator.BeginQuantum(); err != nil {
 		m.state = machinecore.StateFaulted
 		m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
-		m.mu.Unlock()
+		guard.unlock()
 		return err
 	}
 	if err := runtime.Services.Coordinator.Transition(
@@ -54,22 +56,22 @@ func (m *Machine) runKTFSlice(ctx context.Context, elapsed time.Duration) error 
 	); err != nil {
 		m.state = machinecore.StateFaulted
 		m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
-		m.mu.Unlock()
+		guard.unlock()
 		return err
 	}
 	m.state = machinecore.StateRunning
 	m.execution.initializing = !started
-	m.mu.Unlock()
+	guard.unlock()
 
 	if !started {
 		err := runtime.StartMainClass(ctx)
-		m.mu.Lock()
+		guard.lock()
 		m.execution.initializing = false
 		if err != nil && !m.requestedStopLocked(err) {
 			_ = runtime.Services.Coordinator.Fault(runtime.ServiceOwner, err.Error(), runtime.Services.Clock.Monotonic(), runtime.Services.Events)
 			m.state = machinecore.StateFaulted
 			m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
-			m.mu.Unlock()
+			guard.unlock()
 			return err
 		}
 		m.ktfStarted = err == nil
@@ -77,10 +79,10 @@ func (m *Machine) runKTFSlice(ctx context.Context, elapsed time.Duration) error 
 			m.state = m.execution.target
 			m.lastResult = cpu.Result{Reason: cpu.StopRequested}
 			err = m.finishKTFExecutionLocked(m.lastResult)
-			m.mu.Unlock()
+			guard.unlock()
 			return err
 		}
-		m.mu.Unlock()
+		guard.unlock()
 	}
 	// The quantum is handed to the guest in as few pieces as the title's own
 	// timers need. A title that is not waiting on one gets the whole quantum at
@@ -134,10 +136,10 @@ func (m *Machine) runKTFSlice(ctx context.Context, elapsed time.Duration) error 
 			runtime.Services.Clock.Monotonic(),
 			runtime.Services.Events,
 		)
-		m.mu.Lock()
+		guard.lock()
 		m.state = machinecore.StateFaulted
 		m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
-		m.mu.Unlock()
+		guard.unlock()
 		return err
 	}
 	if err := m.queueKTFInput(runtime); err != nil {
@@ -147,10 +149,10 @@ func (m *Machine) runKTFSlice(ctx context.Context, elapsed time.Duration) error 
 			runtime.Services.Clock.Monotonic(),
 			runtime.Services.Events,
 		)
-		m.mu.Lock()
+		guard.lock()
 		m.state = machinecore.StateFaulted
 		m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
-		m.mu.Unlock()
+		guard.unlock()
 		return err
 	}
 	presents := 0
@@ -279,8 +281,7 @@ taskLoop:
 		advanceErr = err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	guard.lock()
 	m.lastResult = result
 	if advanceErr != nil && consumeErr == nil {
 		consumeErr = advanceErr

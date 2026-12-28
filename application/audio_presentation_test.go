@@ -330,3 +330,36 @@ func TestPublishedAudioReportsARealGap(t *testing.T) {
 		t.Fatalf("chunk after a pause started at sample %d, want 44100", chunk.StartSample)
 	}
 }
+
+func TestActiveExecutionKeepsUnpublishedAudioAndGuestStatePrivate(t *testing.T) {
+	m := newSyntheticClet(t)
+	s, owner := m.wipi.Services, m.wipi.ServiceOwner
+	clip, err := s.Media.CreateClip(owner, "audio/wav", 0)
+	check(t, err)
+	_, err = s.Media.Append(owner, clip, presentationTestWave())
+	check(t, err)
+	check(t, s.Media.Play(owner, clip, -1))
+	check(t, s.Media.Advance(0, 10*time.Millisecond, s.Events))
+	m.DrainPublishedAudio() // consume any initial generation marker
+	initial := s.Media.AudioMixMode()
+	check(t, m.execute(func() error {
+		if chunk := m.DrainAudio(); len(chunk.PCM16) != 0 {
+			t.Error("DrainAudio took uncommitted PCM")
+		}
+		if snapshot := m.DebugSnapshot(1); snapshot.CPU != nil || snapshot.Audio == nil || snapshot.Runtime == "" {
+			t.Error("expected only published diagnostics")
+		}
+		m.SetAudioMixMode(!initial)
+		if s.Media.AudioMixMode() != initial {
+			t.Error("mix setting changed during execution")
+		}
+		m.publishAudioFromMedia(s.Media, 0)
+		if chunk := m.DrainAudio(); len(chunk.PCM16) == 0 {
+			t.Error("missing published audio")
+		}
+		return nil
+	}))
+	if s.Media.AudioMixMode() == initial || m.DebugSnapshot(1).CPU == nil {
+		t.Error("frame boundary did not restore full access")
+	}
+}

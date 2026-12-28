@@ -275,13 +275,19 @@ func (f Factory) guestWidening() guestgeom.Widening {
 
 // SetAudioMixMode switches the audio policy on the running machine and
 // remembers it for any later runtime (re)creation. It is safe to call while a
-// title is loaded; the change is audible immediately, matching how mute and
-// volume apply live rather than only on the next launch.
+// title is loaded. An in-flight execution applies the change when it yields.
 func (m *Machine) SetAudioMixMode(on bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
 	changed := m.audioMixMode != on
 	m.audioMixMode = on
+	if m.execution.active {
+		// Only the execution goroutine may touch Media and Clock mid-frame.
+		return
+	}
 	m.applyAudioMixMode()
 	if changed {
 		m.beginAudioGeneration(m.guestTimeLocked())
@@ -370,6 +376,8 @@ type Machine struct {
 	presentation           framePresentationCache
 	input                  []machinecore.InputEvent
 	closed                 bool
+	closeDone              chan struct{}
+	closeErr               error
 	hasSaveData            bool
 	audioGeneration        uint64
 	audioGenerationPending bool
@@ -722,12 +730,14 @@ func (m *Machine) StepFrame(ctx context.Context) error {
 }
 
 func (m *Machine) stepFrame(ctx context.Context) error {
-	m.mu.Lock()
+	guard := executionGuard{machine: m}
+	defer guard.release()
+	guard.lock()
 	isMinigame := m.minigame != nil
 	isKTF := m.ktf != nil
 	isRaptor := m.raptor != nil
 	isClet := m.clet != nil
-	m.mu.Unlock()
+	guard.unlock()
 	if isMinigame {
 		return m.stepMinigameFrame(ctx)
 	}
@@ -747,10 +757,10 @@ func (m *Machine) stepFrame(ctx context.Context) error {
 	if err := m.runSlice(ctx, true); err != nil {
 		return err
 	}
-	m.mu.Lock()
+	guard.lock()
 	pumpPending := m.state == machinecore.StatePaused &&
 		len(m.wipi.PendingCallbacks) != 0
-	m.mu.Unlock()
+	guard.unlock()
 	if pumpPending {
 		_, _, err = m.pumpWIPICallbacks(ctx, 0)
 	}
@@ -813,6 +823,10 @@ func (m *Machine) DrainAudio() machinecore.AudioChunk {
 		return published
 	}
 	m.mu.Lock()
+	if m.execution.active || m.closed {
+		m.mu.Unlock()
+		return m.DrainPublishedAudio()
+	}
 	var audio shared.AudioBuffer
 	var end time.Duration
 	switch {
