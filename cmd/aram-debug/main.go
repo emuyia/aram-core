@@ -26,7 +26,7 @@ type commonOptions struct {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], processInput{reader: os.Stdin}, os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
@@ -99,6 +99,10 @@ func runServe(
 	}
 	ctx, cancel := commandContext(options.timeout)
 	defer cancel()
+	if input, ok := stdin.(processInput); ok && options.timeout > 0 {
+		input.ctx = ctx
+		stdin = input
+	}
 	session, err := openSession(ctx, flags.Arg(0), options)
 	if err != nil {
 		fmt.Fprintf(stderr, "aram-debug: %v\n", err)
@@ -110,6 +114,43 @@ func runServe(
 		return 1
 	}
 	return 0
+}
+
+// processInput is used only for process-owned stdin. An OS read that cannot
+// be interrupted (such as a Windows console read) ends with the process, after
+// runServe has returned and closed its session.
+type processInput struct {
+	reader io.Reader
+	ctx    context.Context
+}
+
+func (input processInput) Read(destination []byte) (int, error) {
+	if input.ctx == nil || len(destination) == 0 {
+		return input.reader.Read(destination)
+	}
+	if err := input.ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	type readResult struct {
+		count int
+		err   error
+	}
+	// The OS read may finish after cancellation. Keep it from writing into
+	// the scanner's buffer or waiting for the scanner to receive its result.
+	buffer := make([]byte, len(destination))
+	done := make(chan readResult, 1)
+	go func() {
+		count, err := input.reader.Read(buffer)
+		done <- readResult{count: count, err: err}
+	}()
+	select {
+	case result := <-done:
+		copy(destination, buffer[:result.count])
+		return result.count, result.err
+	case <-input.ctx.Done():
+		return 0, input.ctx.Err()
+	}
 }
 
 func defaultOptions() commonOptions {

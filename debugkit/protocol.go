@@ -32,7 +32,8 @@ type ProtocolResponse struct {
 
 // ServeProtocol reads one JSON command per line and writes one JSON response
 // per line. Command and JSON errors are reported in-band and do not terminate
-// the session. An oversized input line terminates the session.
+// the session. An oversized input line terminates the session. The caller
+// retains ownership of input and output and must interrupt any blocked I/O.
 func (s *Session) ServeProtocol(
 	ctx context.Context,
 	input io.Reader,
@@ -47,7 +48,7 @@ func (s *Session) ServeProtocol(
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 64<<10), MaxProtocolLineBytes)
 	encoder := json.NewEncoder(output)
-	for scanner.Scan() {
+	for ctx.Err() == nil && scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -83,6 +84,9 @@ func (s *Session) ServeProtocol(
 		if quit {
 			return nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read protocol command: %w", err)
