@@ -105,6 +105,49 @@ func TestWidenedTitleThatFaultsBeforeInputRestartsAtNativeWidth(t *testing.T) {
 	}
 }
 
+func TestWidenedFallbackPreservesSaveAfterReset(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		execute func(*Machine, context.Context) error
+	}{
+		{"start", (*Machine).Start},
+		{"step frame", (*Machine).StepFrame},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			machine, backends := createWithFaultingCPU(t, image.Pt(16, 9), "widened.dat", syntheticEADS())
+			backend := (*backends)[0]
+			backend.armed = false
+			writeSave := func(value string) {
+				t.Helper()
+				check(t, machine.wipi.Services.Storage.WriteFile(shared.NamespacePrivate, "save.dat", []byte(value)))
+			}
+			readSave := func() string {
+				t.Helper()
+				data, err := machine.wipi.Services.Storage.ReadFile(shared.NamespacePrivate, "save.dat")
+				check(t, err)
+				return string(data)
+			}
+
+			writeSave("initial")
+			check(t, machine.Start(ctx))
+			writeSave("updated")
+			check(t, machine.Reset(ctx))
+			if got := readSave(); got != "updated" {
+				t.Fatalf("save after reset = %q, want updated", got)
+			}
+			backend.armed = true
+			check(t, test.execute(machine, ctx))
+			if got := machine.ImageGeneration(); got != 1 {
+				t.Fatalf("image generation = %d, want one native-width reload", got)
+			}
+			if got := readSave(); got != "updated" {
+				t.Fatalf("save after fallback = %q, want updated", got)
+			}
+		})
+	}
+}
+
 func TestWidenedFaultAfterInputIsReportedAsIs(t *testing.T) {
 	machine, backends := createFaultingKTF(t, image.Pt(16, 9), syntheticKTFClient())
 	check(t, machine.QueueInput(machinecore.InputEvent{Control: "ok", Pressed: true}))

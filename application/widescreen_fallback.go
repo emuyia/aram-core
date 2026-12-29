@@ -33,7 +33,7 @@ type widthFallback struct {
 	// resources are the factory's resources as Create received them, before a
 	// loader merged a package's own into the machine's copy.
 	resources map[string][]byte
-	// startSave is the title's storage as its first Start found it.
+	// startSave is the title's storage at the beginning of this run.
 	startSave  []byte
 	startSaved bool
 	// fault is the widened-frame fault that narrowed the title, once one has.
@@ -93,11 +93,17 @@ func (m *Machine) widenedPastNativeLocked() bool {
 func (m *Machine) dropWidthFallbackLocked() {
 	m.widthFallback.application = nil
 	m.widthFallback.resources = nil
-	m.widthFallback.startSave = nil
+	m.widthFallback.clearStartSave()
 }
 
-// noteWidenedStart records the storage the first Start of a widened title
-// finds, so a reload at native width starts from the same saves.
+// clearStartSave lets the next run record its own starting storage.
+func (f *widthFallback) clearStartSave() {
+	f.startSave = nil
+	f.startSaved = false
+}
+
+// noteWidenedStart records storage before a widened title first runs, so a
+// reload at native width starts from the same saves.
 func (m *Machine) noteWidenedStart() {
 	m.mu.Lock()
 	defer m.mu.Unlock()

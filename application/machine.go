@@ -588,17 +588,7 @@ func (m *Machine) Reset(ctx context.Context) error {
 		}
 		m.ktf = runtime
 		m.ktfStarted = false
-		m.lastResult = cpu.Result{}
-		m.input = nil
-		draw.Draw(
-			m.frame,
-			m.frame.Bounds(),
-			image.NewUniform(color.Black),
-			image.Point{},
-			draw.Src,
-		)
-		m.state = machinecore.StateReady
-		m.requestIDs.nextSession()
+		m.finishResetLocked()
 		return nil
 	}
 	if len(m.initialContext) == 0 {
@@ -656,11 +646,7 @@ func (m *Machine) Reset(ctx context.Context) error {
 			m.state = machinecore.StateFaulted
 			return fmt.Errorf("restore initial Raptor CPU context: %w", err)
 		}
-		m.lastResult = cpu.Result{}
-		m.input = nil
-		draw.Draw(m.frame, m.frame.Bounds(), image.NewUniform(color.Black), image.Point{}, draw.Src)
-		m.state = machinecore.StateReady
-		m.requestIDs.nextSession()
+		m.finishResetLocked()
 		return nil
 	}
 	if err := m.cpu.WriteMemory(m.info.TextAddress, m.initialText); err != nil {
@@ -712,12 +698,17 @@ func (m *Machine) Reset(ctx context.Context) error {
 		m.state = machinecore.StateFaulted
 		return fmt.Errorf("restore initial CPU context: %w", err)
 	}
+	m.finishResetLocked()
+	return nil
+}
+
+func (m *Machine) finishResetLocked() {
 	m.lastResult = cpu.Result{}
 	m.input = nil
 	draw.Draw(m.frame, m.frame.Bounds(), image.NewUniform(color.Black), image.Point{}, draw.Src)
 	m.state = machinecore.StateReady
 	m.requestIDs.nextSession()
-	return nil
+	m.widthFallback.clearStartSave()
 }
 
 func (m *Machine) StepFrame(ctx context.Context) error {
@@ -725,6 +716,7 @@ func (m *Machine) StepFrame(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		m.noteWidenedStart()
 		return m.recoverWidenedFault(ctx, m.stepFrame(ctx))
 	})
 }

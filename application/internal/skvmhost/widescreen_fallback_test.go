@@ -11,6 +11,7 @@ import (
 
 	"github.com/mirusu400/aram-core/application/internal/guestgeom"
 	machinecore "github.com/mirusu400/aram-core/core"
+	skengine "github.com/mirusu400/aram-core/skvm"
 )
 
 // testClassAssembler writes a minimal class file. Constants are added while
@@ -233,6 +234,58 @@ func TestWidenedJavaTitleThatThrowsBeforeInputRestartsAtNativeWidth(t *testing.T
 	}
 	if !found {
 		t.Fatalf("record store lost across the fallback: %+v", persistence.Storage.RecordStores)
+	}
+}
+
+func TestWidenedJavaFallbackPreservesSaveAfterReset(t *testing.T) {
+	m := newWidenedJavaMachine(t, widthIndexingTitle(300), image.Pt(240, 320), image.Pt(16, 9))
+	// Let the first run paint successfully and trigger the width fault on restart.
+	width := int32(240)
+	m.vm.RegisterNative("javax/microedition/lcdui/Canvas", "getWidth", "()I",
+		func(context.Context, *skengine.VM, uint32, []skengine.Value) (skengine.Value, bool, error) {
+			return skengine.IntValue(width), true, nil
+		},
+	)
+	store, err := m.services.Storage.CreateRecordStore(m.owner, "save")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSave := func(value string) {
+		t.Helper()
+		if err := m.services.Storage.ReplaceRecords(m.owner, store, 2, map[uint32][]byte{1: []byte(value)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readSave := func() string {
+		t.Helper()
+		for _, saved := range m.vm.ExportPersistence().Storage.RecordStores {
+			if saved.Name == "save" && len(saved.Records) == 1 {
+				return string(saved.Records[0].Data)
+			}
+		}
+		t.Fatal("missing saved record")
+		return ""
+	}
+
+	writeSave("initial")
+	runJavaFrames(t, m, 3)
+	if got := m.ImageGeneration(); got != 0 {
+		t.Fatalf("first run image generation = %d, want 0", got)
+	}
+	writeSave("updated")
+	if err := m.Reset(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readSave(); got != "updated" {
+		t.Fatalf("save after reset = %q, want updated", got)
+	}
+	width = 568
+	runJavaFrames(t, m, 3)
+	if got := m.ImageGeneration(); got != 1 {
+		t.Fatalf("image generation = %d, want one native-width rebuild", got)
+	}
+	if got := readSave(); got != "updated" {
+		t.Fatalf("save after fallback = %q, want updated", got)
 	}
 }
 

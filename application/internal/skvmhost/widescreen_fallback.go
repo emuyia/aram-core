@@ -29,7 +29,7 @@ type widthFallback struct {
 	// spec rebuilds the title while the fallback is still possible: from a
 	// widened build until the first input or loaded state.
 	spec *javaMachineSpec
-	// startSave is the title's storage as its first Start found it.
+	// startSave is the title's storage at the beginning of this run.
 	startSave  skengine.PersistentStorage
 	startSaved bool
 	// output is the widened width the output keeps after a rebuild; frames are
@@ -54,7 +54,13 @@ func (m *Machine) armWidthFallback(spec javaMachineSpec) {
 // continues from a loaded state.
 func (f *widthFallback) drop() {
 	f.spec = nil
+	f.clearStartSave()
+}
+
+// clearStartSave lets the next run record its own starting storage.
+func (f *widthFallback) clearStartSave() {
 	f.startSave = skengine.PersistentStorage{}
+	f.startSaved = false
 }
 
 // present centres a frame narrower than the output the title had before it
@@ -97,8 +103,8 @@ func (m *Machine) StepFrame(ctx context.Context) error {
 	return m.recoverWidenedTitle(ctx, m.stepFrame(ctx))
 }
 
-// noteWidenedStart records the storage the first Start of a widened title
-// finds, so a rebuild at native width starts from the same saves.
+// noteWidenedStart records storage before a widened title first runs, so a
+// rebuild at native width starts from the same saves.
 func (m *Machine) noteWidenedStart() {
 	m.mu.Lock()
 	defer m.mu.Unlock()

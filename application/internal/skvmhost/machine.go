@@ -600,6 +600,7 @@ func (m *Machine) Reset(ctx context.Context) error {
 	m.midlet = 0
 	m.frameQuantum = m.services.Config.FrameDuration
 	m.state = machinecore.StateReady
+	m.widthFallback.clearStartSave()
 	m.resetAudioLocked(0)
 	return nil
 }
