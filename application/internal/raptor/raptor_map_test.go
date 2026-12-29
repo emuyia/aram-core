@@ -43,8 +43,13 @@ func TestMapRaptorImagePadsSectionsToTheMappingGranule(t *testing.T) {
 	if word != [4]byte{} {
 		t.Fatalf("padding reads %v, want zero", word)
 	}
-	if err := backend.ReadMemory(0x1000+0x800, word[:1]); err == nil {
-		t.Fatal("the byte past the padded .bss page is mapped")
+	// What follows the padded page is the read-only slack, not more of the
+	// section: it reads as zero and takes no store.
+	if err := backend.ReadMemory(0x1000+0x800, word[:1]); err != nil || word[0] != 0 {
+		t.Fatalf("the byte past the padded .bss page reads %d, %v; want zero", word[0], err)
+	}
+	if err := backend.WriteMemory(0x1000+0x800, []byte{9}); err == nil {
+		t.Fatal("the byte past the padded .bss page is writable")
 	}
 	if err := backend.ReadMemory(0x3180, word[:]); err != nil {
 		t.Fatalf(".late is not mapped after a clamped neighbour: %v", err)

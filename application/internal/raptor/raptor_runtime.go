@@ -571,6 +571,52 @@ func mappedSectionSize(image raptorloader.Image, section raptorloader.Section) u
 	return uint32(padded - start)
 }
 
+// raptorSectionSlack is how much zero-filled, read-only memory follows each
+// mapped section. 던전앤파이터 귀검사 keeps 0xff in a byte for "no event"
+// and, after one of its map changes, reads the 34-byte record that byte
+// selects from a four-entry table - 0x1356 bytes past the end of .data - only
+// to put 0xff back when the record is not the one it wants (issue #699). The
+// title shipped with that read on an ordinary path, so a handset has memory
+// there to answer it; here the read left the image and stopped the machine.
+// 64 KiB covers a byte index into records of up to 256 bytes. The slack reads
+// as zero, the choice the granule padding already makes. A store or a jump
+// into it still faults: nothing shows a title living through those, and
+// memory the guest cannot change needs no place in a saved state.
+const raptorSectionSlack = 64 << 10
+
+// raptorRuntimeRanges are the ranges the runtime maps for itself beside the
+// image - the Java host-call page only when a Java title first needs it, and
+// only if it finds the page unmapped. Section slack stops short of each.
+var raptorRuntimeRanges = [...]struct{ address, size uint32 }{
+	{wipi.SystemBase, wipi.SystemSize},
+	{wipi.TrampolineBase, wipi.TrampolineSize},
+	{ktfrt.HostBase, ktfrt.HostSize},
+	{guest.HeapBase, guest.HeapSize},
+	{guest.DefaultStackBase, guest.DefaultStackSize},
+}
+
+// sectionSlackSize is how much of raptorSectionSlack fits behind the section's
+// mapping before the next allocated section, a runtime range or the end of
+// the address space.
+func sectionSlackSize(image raptorloader.Image, section raptorloader.Section) uint32 {
+	start := uint64(section.Address) + uint64(mappedSectionSize(image, section))
+	end := min(start+raptorSectionSlack, 1<<32)
+	clamp := func(address, size uint32) {
+		otherStart, otherEnd := uint64(address), uint64(address)+uint64(size)
+		if otherEnd <= start {
+			return
+		}
+		end = min(end, max(otherStart, start))
+	}
+	for _, other := range image.AllocatedSections() {
+		clamp(other.Address, other.Size)
+	}
+	for _, reserved := range raptorRuntimeRanges {
+		clamp(reserved.address, reserved.size)
+	}
+	return uint32(end - start)
+}
+
 func MapRaptorImage(backend cpu.Backend, image raptorloader.Image) error {
 	for _, section := range image.AllocatedSections() {
 		permissions := cpu.PermissionRead | cpu.PermissionWrite
@@ -594,6 +640,21 @@ func MapRaptorImage(backend cpu.Backend, image raptorloader.Image) error {
 					err,
 				)
 			}
+		}
+	}
+	for _, section := range image.AllocatedSections() {
+		size := sectionSlackSize(image, section)
+		if size == 0 {
+			continue
+		}
+		address := section.Address + mappedSectionSize(image, section)
+		if err := backend.Map(address, size, cpu.PermissionRead); err != nil {
+			return fmt.Errorf(
+				"map slack behind Raptor section %q at 0x%08x: %w",
+				section.Name,
+				address,
+				err,
+			)
 		}
 	}
 	return nil
@@ -1646,7 +1707,8 @@ func RequiredMemory(image raptorloader.Image) uint64 {
 		uint64(wipi.TrampolineSize) +
 		uint64(guest.HeapSize)
 	for _, section := range image.AllocatedSections() {
-		total += uint64(mappedSectionSize(image, section))
+		total += uint64(mappedSectionSize(image, section)) +
+			uint64(sectionSlackSize(image, section))
 	}
 	return total
 }
