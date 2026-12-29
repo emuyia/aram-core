@@ -559,6 +559,9 @@ func writeState(r *Runtime, backend cpu.Backend, started bool, writer *guest.Sta
 	if r.executionDepth != 0 || r.activeTask != nil {
 		return fmt.Errorf("save KTF state while an adapter continuation is active")
 	}
+	if len(r.pendingMediaCallbacks) > maxKTFMediaCallbacks {
+		return fmt.Errorf("save KTF state: %d media callbacks exceed limit %d", len(r.pendingMediaCallbacks), maxKTFMediaCallbacks)
+	}
 	for index, task := range r.Tasks {
 		if err := r.materializeTaskContext(task); err != nil {
 			return fmt.Errorf("materialize KTF task %d context: %w", index, err)

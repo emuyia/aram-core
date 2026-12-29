@@ -1371,14 +1371,12 @@ func (r *Runtime) activateDueWIPICTimers() error {
 		pending := r.pendingMediaCallbacks[0]
 		clip := r.wipicMediaClips[pending.handle]
 		if clip == nil || clip.callback == 0 {
-			r.pendingMediaCallbacks = r.pendingMediaCallbacks[1:]
-			return nil
+			return r.popWIPICMediaCallback()
 		}
 		taskIndex, ok := r.nextJavaTaskIndex(ktfBackgroundTaskLimit)
 		if !ok {
 			return nil
 		}
-		r.pendingMediaCallbacks = r.pendingMediaCallbacks[1:]
 		task, err := r.NewTask(
 			clip.callback,
 			[]uint32{pending.handle, uint32(pending.event)},
@@ -1404,7 +1402,7 @@ func (r *Runtime) activateDueWIPICTimers() error {
 			clip.callback,
 			r.TickMS,
 		)
-		return nil
+		return r.popWIPICMediaCallback()
 	}
 	for {
 		var selected uint32
@@ -1464,6 +1462,17 @@ func (r *Runtime) activateDueWIPICTimers() error {
 		// timers remain active and are selected after this callback returns.
 		return nil
 	}
+}
+
+func (r *Runtime) popWIPICMediaCallback() error {
+	wasFull := len(r.pendingMediaCallbacks) == maxKTFMediaCallbacks
+	r.pendingMediaCallbacks = r.pendingMediaCallbacks[1:]
+	if wasFull {
+		// Admit any completion that was waiting for this slot before another
+		// guest task can issue a new media command.
+		return r.DrainServiceEvents(r.Services.Clock.Monotonic())
+	}
+	return nil
 }
 
 func (r *Runtime) DrainServiceEvents(now time.Duration) error {
@@ -1528,6 +1537,23 @@ func (r *Runtime) DrainServiceEvents(now time.Duration) error {
 				r.tracef("java_input_repeat_drop:control=%q", event.Control)
 			}
 		case shared.EventAudioComplete:
+			for handle, serviceID := range r.wipicMediaServices {
+				if serviceID != event.ServiceID {
+					continue
+				}
+				if clip := r.wipicMediaClips[handle]; clip != nil && !clip.repeat {
+					if !r.hasWIPICMediaCallbackRoom(clip) {
+						// Keep the completion at the head until its callback fits.
+						return nil
+					}
+					clip.state = 0
+					clip.rewindPending = true
+					clip.endedUnstopped = true
+					r.tracef("wipic_media_complete:handle=0x%08x", handle)
+					r.queueWIPICMediaCallback(handle, clip, guest.WIPIMediaEnd)
+				}
+				break
+			}
 			if instance, listener, handled := r.CompleteJavaMedia(event.ServiceID); handled && listener != 0 {
 				// PlayListener.playUpdate returns void, not boolean: the
 				// SPH-W8300 firmware name table carries exactly one Clip-taking
@@ -1547,21 +1573,6 @@ func (r *Runtime) DrainServiceEvents(now time.Duration) error {
 						"queue KTF PlayListener completion: %w",
 						err,
 					)
-				}
-			}
-			for handle, serviceID := range r.wipicMediaServices {
-				if serviceID == event.ServiceID {
-					if clip := r.wipicMediaClips[handle]; clip != nil && !clip.repeat {
-						clip.state = 0
-						clip.rewindPending = true
-						clip.endedUnstopped = true
-						r.tracef("wipic_media_complete:handle=0x%08x", handle)
-						if clip.callback != 0 {
-							r.pendingMediaCallbacks = append(r.pendingMediaCallbacks,
-								ktfPendingMediaCallback{handle: handle, event: guest.WIPIMediaEnd})
-						}
-					}
-					break
 				}
 			}
 		}

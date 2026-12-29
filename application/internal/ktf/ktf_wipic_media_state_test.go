@@ -2,11 +2,98 @@ package ktf
 
 import (
 	"bytes"
+	"context"
 	"testing"
+	"time"
 
 	"github.com/mirusu400/aram-core/application/internal/guest"
 	shared "github.com/mirusu400/aram-core/runtime"
 )
+
+func newKTFTestCallbackWave(t *testing.T, r *Runtime) uint32 {
+	t.Helper()
+	mediaType, err := r.allocateBytes([]byte("audio/wav"), true)
+	check(t, err)
+	wave := shortKTFWave()
+	setKTFWIPICCallArguments(t, r, []uint32{mediaType, uint32(len(wave)), 0x001139c9})
+	handle, err := ktfWIPICMediaCreate(context.Background(), r)
+	check(t, err)
+	if handle == 0 || putKTFTestMediaData(t, r, handle, wave) != uint32(len(wave)) {
+		t.Fatal("could not prepare a clip with a callback")
+	}
+	return handle
+}
+
+func TestKTFWIPICMediaCallbackLimitPreservesCommandsAndSave(t *testing.T) {
+	r := newTestRuntime(t)
+	ctx := context.Background()
+	handle := newKTFTestCallbackWave(t, r)
+	setKTFWIPICCallArguments(t, r, []uint32{handle, 1})
+	if result, err := ktfWIPICMediaPlay(ctx, r); result != 0 || err != nil {
+		t.Fatalf("play = %d, %v", int32(result), err)
+	}
+	for index := 1; index < maxKTFMediaCallbacks; index++ {
+		setKTFWIPICCallArguments(t, r, []uint32{handle})
+		command := ktfWIPICMediaResume
+		if index%2 != 0 {
+			command = ktfWIPICMediaPause
+		}
+		if result, err := command(ctx, r); result != 0 || err != nil {
+			t.Fatalf("command %d = %d, %v", index, int32(result), err)
+		}
+	}
+	if result, err := ktfWIPICMediaResume(ctx, r); result != ktfWIPICError || err != nil {
+		t.Fatalf("resume with a full callback queue = %d, %v", int32(result), err)
+	}
+	clip := r.wipicMediaClips[handle]
+	info, err := r.Services.Media.Info(r.ServiceOwner, r.wipicMediaServices[handle])
+	check(t, err)
+	if clip.state != 2 || info.State != shared.ClipPaused || len(r.pendingMediaCallbacks) != maxKTFMediaCallbacks {
+		t.Fatalf("backpressure changed clip state or queue: %d, %v, %d", clip.state, info.State, len(r.pendingMediaCallbacks))
+	}
+	state, _ := saveKTFTestState(t, r)
+	restoreKTFTestState(t, r, state)
+	for index, pending := range r.pendingMediaCallbacks {
+		want := guest.WIPIMediaResume
+		switch {
+		case index == 0:
+			want = guest.WIPIMediaStart
+		case index%2 != 0:
+			want = guest.WIPIMediaPause
+		}
+		if pending.handle != handle || pending.event != want {
+			t.Fatalf("restored callback %d = %+v, want handle %#x and event %d", index, pending, handle, want)
+		}
+	}
+	r.pendingMediaCallbacks = append(r.pendingMediaCallbacks, ktfPendingMediaCallback{handle: handle})
+	var buffer bytes.Buffer
+	if err := WriteState(r, r.CPU, true, guest.NewStateWriter(&buffer)); err == nil || buffer.Len() != 0 {
+		t.Fatalf("save beyond the callback limit = %v, wrote %d bytes", err, buffer.Len())
+	}
+}
+
+func TestKTFWIPICMediaCompletionWaitsForCallbackRoom(t *testing.T) {
+	r := newTestRuntime(t)
+	handle := newKTFTestCallbackWave(t, r)
+	setKTFWIPICCallArguments(t, r, []uint32{handle, 0})
+	if result, err := ktfWIPICMediaPlay(context.Background(), r); result != 0 || err != nil {
+		t.Fatalf("play = %d, %v", int32(result), err)
+	}
+	for len(r.pendingMediaCallbacks) < maxKTFMediaCallbacks {
+		r.pendingMediaCallbacks = append(r.pendingMediaCallbacks, ktfPendingMediaCallback{handle: handle, event: guest.WIPIMediaPause})
+	}
+	check(t, r.Services.Advance(r.ServiceOwner, 100*time.Millisecond))
+	check(t, r.DrainServiceEvents(r.Services.Clock.Monotonic()))
+	if event, ok := r.Services.Events.Peek(); !ok || event.Kind != shared.EventAudioComplete || r.wipicMediaClips[handle].endedUnstopped {
+		t.Fatalf("full callback queue consumed the completion: %+v, present %v", event, ok)
+	}
+	check(t, r.activateDueWIPICTimers())
+	tail := r.pendingMediaCallbacks[len(r.pendingMediaCallbacks)-1]
+	if r.Services.Events.Len() != 0 || len(r.pendingMediaCallbacks) != maxKTFMediaCallbacks ||
+		tail.handle != handle || tail.event != guest.WIPIMediaEnd || !r.wipicMediaClips[handle].endedUnstopped {
+		t.Fatalf("completion was not queued in the newly available slot: %+v", tail)
+	}
+}
 
 func saveKTFTestState(t *testing.T, r *Runtime) ([]byte, uint32) {
 	t.Helper()

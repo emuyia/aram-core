@@ -573,6 +573,9 @@ func ktfWIPICMediaPlay(
 	if repeat != 0 {
 		plays = -1
 	}
+	if !runtime.hasWIPICMediaCallbackRoom(clip) {
+		return ktfWIPICError, nil
+	}
 	if err := runtime.Services.Media.Play(
 		runtime.ServiceOwner,
 		serviceID,
@@ -584,7 +587,7 @@ func ktfWIPICMediaPlay(
 	clip.repeat = repeat != 0
 	clip.rewindPending = false
 	clip.endedUnstopped = false
-	runtime.queueWIPICMediaCallback(handle, guest.WIPIMediaStart)
+	runtime.queueWIPICMediaCallback(handle, clip, guest.WIPIMediaStart)
 	runtime.tracef(
 		"wipic_media_play:handle=0x%08x:size=%d:repeat=%t",
 		handle,
@@ -605,6 +608,9 @@ func ktfWIPICMediaPause(
 	if clip == nil {
 		return ktfWIPICErrorInvalid, nil
 	}
+	if !runtime.hasWIPICMediaCallbackRoom(clip) {
+		return ktfWIPICError, nil
+	}
 	if err := runtime.Services.Media.Pause(
 		runtime.ServiceOwner,
 		serviceID,
@@ -613,7 +619,7 @@ func ktfWIPICMediaPause(
 	}
 	runtime.tracef("wipic_media_pause:handle=0x%08x", handle)
 	clip.state = 2
-	runtime.queueWIPICMediaCallback(handle, guest.WIPIMediaPause)
+	runtime.queueWIPICMediaCallback(handle, clip, guest.WIPIMediaPause)
 	return 0, nil
 }
 
@@ -628,6 +634,9 @@ func ktfWIPICMediaResume(
 	if clip == nil {
 		return ktfWIPICErrorInvalid, nil
 	}
+	if !runtime.hasWIPICMediaCallbackRoom(clip) {
+		return ktfWIPICError, nil
+	}
 	if err := runtime.Services.Media.Resume(
 		runtime.ServiceOwner,
 		serviceID,
@@ -636,7 +645,7 @@ func ktfWIPICMediaResume(
 	}
 	runtime.tracef("wipic_media_resume:handle=0x%08x", handle)
 	clip.state = 1
-	runtime.queueWIPICMediaCallback(handle, guest.WIPIMediaResume)
+	runtime.queueWIPICMediaCallback(handle, clip, guest.WIPIMediaResume)
 	return 0, nil
 }
 
@@ -650,6 +659,9 @@ func ktfWIPICMediaStop(
 	}
 	if clip == nil {
 		return ktfWIPICErrorInvalid, nil
+	}
+	if !runtime.hasWIPICMediaCallbackRoom(clip) {
+		return ktfWIPICError, nil
 	}
 	// A clip that ran out is already stopped in the mixer, but the title
 	// still has to hear about its stop. 렙업만이살길 answers the END callback
@@ -677,12 +689,20 @@ func ktfWIPICMediaStop(
 	clip.state = 0
 	clip.repeat = false
 	clip.rewindPending = true
-	runtime.queueWIPICMediaCallback(handle, guest.WIPIMediaStop)
+	runtime.queueWIPICMediaCallback(handle, clip, guest.WIPIMediaStop)
 	return 0, nil
 }
 
-func (r *Runtime) queueWIPICMediaCallback(handle uint32, event int32) {
-	if clip := r.wipicMediaClips[handle]; clip != nil && clip.callback != 0 {
+const maxKTFMediaCallbacks = maxKTFStateEntries
+
+func (r *Runtime) hasWIPICMediaCallbackRoom(clip *ktfWIPICMediaClip) bool {
+	return clip.callback == 0 || len(r.pendingMediaCallbacks) < maxKTFMediaCallbacks
+}
+
+// Check capacity before changing playback state so every successful command
+// on a clip with a callback can deliver its acknowledgement in order.
+func (r *Runtime) queueWIPICMediaCallback(handle uint32, clip *ktfWIPICMediaClip, event int32) {
+	if clip.callback != 0 {
 		r.pendingMediaCallbacks = append(r.pendingMediaCallbacks,
 			ktfPendingMediaCallback{handle: handle, event: event})
 	}

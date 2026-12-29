@@ -113,7 +113,7 @@ func readWIPICMediaState(d *guest.StateDecoder, services *shared.Services, owner
 		state.services[handle] = service
 	}
 	count = d.U32()
-	if count > maxKTFStateEntries {
+	if count > maxKTFMediaCallbacks {
 		return state, d.Fail("KTF media callback quota")
 	}
 	state.callbacks = make([]ktfPendingMediaCallback, count)
