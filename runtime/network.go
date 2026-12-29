@@ -135,16 +135,16 @@ type NetworkState struct {
 }
 
 type modeledSocket struct {
-	id          ServiceID
-	owner       OwnerID
-	domain      int32
-	socketType  int32
-	state       ConnectionState
-	host        string
-	address     uint32
-	port        uint16
-	readData    []byte
-	writeData   []byte
+	id         ServiceID
+	owner      OwnerID
+	domain     int32
+	socketType int32
+	state      ConnectionState
+	host       string
+	address    uint32
+	port       uint16
+	readData   []byte
+	writeBuffer
 	localCursor uint64
 	localFile   string
 }
@@ -164,12 +164,12 @@ type modeledHTTP struct {
 }
 
 type modeledSerial struct {
-	id        ServiceID
-	owner     OwnerID
-	port      int32
-	state     ConnectionState
-	readData  []byte
-	writeData []byte
+	id       ServiceID
+	owner    OwnerID
+	port     int32
+	state    ConnectionState
+	readData []byte
+	writeBuffer
 }
 
 // Network models sockets, HTTP, and serial descriptors without implicit host
@@ -310,26 +310,63 @@ func (n *Network) socketWrite(owner OwnerID, id ServiceID, data []byte, keepNewe
 	if socket.state != ConnectionConnected {
 		return 0, fmt.Errorf("%w: socket is not connected", ErrInvalidState)
 	}
-	if keepNewest {
-		socket.writeData = n.dropOldestFor(socket.writeData, len(data))
+	return n.appendWrite(&socket.writeBuffer, data, keepNewest)
+}
+
+// A full serial or unanswered socket log overwrites the oldest bytes in
+// place. Until the first wrap, and for local protocol queues, writeData
+// stays contiguous in arrival order. Only the logical bytes are serialized.
+type writeBuffer struct {
+	writeData []byte
+	head      int
+}
+
+func (n *Network) appendWrite(b *writeBuffer, data []byte, keepNewest bool) (int, error) {
+	limit := n.limits.MaxBufferBytes
+	current, added := uint64(len(b.writeData)), uint64(len(data))
+	if added > limit {
+		return 0, fmt.Errorf("%w: network buffer quota", ErrLimitExceeded)
 	}
-	if err := n.checkAppend(uint64(len(socket.writeData)), uint64(len(data))); err != nil {
+	growth := added
+	if keepNewest {
+		growth = min(growth, limit-current)
+	}
+	// Validate the net increase before changing any existing bytes.
+	if err := n.checkAppend(current, growth); err != nil {
 		return 0, err
 	}
-	socket.writeData = append(socket.writeData, data...)
+	b.writeData = append(b.writeData, data[:growth]...)
+	if overflow := data[growth:]; len(overflow) > 0 {
+		first := copy(b.writeData[b.head:], overflow)
+		b.head += first
+		if b.head == len(b.writeData) {
+			b.head = copy(b.writeData, overflow[first:])
+		}
+	}
 	return len(data), nil
 }
 
-// dropOldestFor makes room in a record of written bytes for added more, by
-// forgetting the oldest. A write larger than the whole buffer is left for
-// checkAppend to refuse.
-func (n *Network) dropOldestFor(record []byte, added int) []byte {
-	limit := n.limits.MaxBufferBytes
-	if uint64(added) > limit || uint64(len(record)) <= limit-uint64(added) {
-		return record
+func (b *writeBuffer) orderedCopy() []byte {
+	if b.head == 0 {
+		return cloneBytes(b.writeData)
 	}
-	excess := uint64(len(record)) - (limit - uint64(added))
-	return append([]byte(nil), record[excess:]...)
+	out := make([]byte, len(b.writeData))
+	first := copy(out, b.writeData[b.head:])
+	copy(out[first:], b.writeData[:b.head])
+	return out
+}
+
+// Keep small buffers for the next packet. After a burst, release the
+// allocation in stages instead of pinning its peak size until close.
+func consumeNetworkBytes(data []byte, count int) []byte {
+	if count == 0 {
+		return data
+	}
+	remaining := data[count:]
+	if cap(data) > 64<<10 && len(remaining) <= cap(data)/4 {
+		return cloneBytes(remaining)
+	}
+	return data[:copy(data, remaining)]
 }
 
 func (n *Network) SocketWritten(owner OwnerID, id ServiceID) ([]byte, error) {
@@ -337,7 +374,7 @@ func (n *Network) SocketWritten(owner OwnerID, id ServiceID) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cloneBytes(socket.writeData), nil
+	return socket.orderedCopy(), nil
 }
 
 // ConsumeSocketWritten acknowledges an exact prefix after a host provider has
@@ -348,12 +385,15 @@ func (n *Network) ConsumeSocketWritten(owner OwnerID, id ServiceID, data []byte)
 	if err != nil {
 		return err
 	}
-	if len(data) == 0 || len(data) > len(socket.writeData) ||
-		!bytes.Equal(socket.writeData[:len(data)], data) {
+	written := socket.writeData
+	if socket.head != 0 {
+		written = socket.orderedCopy()
+	}
+	if len(data) == 0 || !bytes.HasPrefix(written, data) {
 		return fmt.Errorf("%w: socket write acknowledgement does not match", ErrInvalidState)
 	}
-	copy(socket.writeData, socket.writeData[len(data):])
-	socket.writeData = socket.writeData[:len(socket.writeData)-len(data)]
+	socket.writeData = consumeNetworkBytes(written, len(data))
+	socket.head = 0
 	return nil
 }
 
@@ -374,8 +414,6 @@ func (n *Network) InjectSocketRead(
 	if err := n.checkAppend(uint64(len(socket.readData)), uint64(len(data))); err != nil {
 		return err
 	}
-	oldLength := len(socket.readData)
-	socket.readData = append(socket.readData, data...)
 	if _, err := bus.Enqueue(Event{
 		At:        durationFromInt64(at),
 		Kind:      EventNetworkReady,
@@ -384,9 +422,9 @@ func (n *Network) InjectSocketRead(
 		Name:      "read",
 		Value:     int64(len(data)),
 	}); err != nil {
-		socket.readData = socket.readData[:oldLength]
 		return err
 	}
+	socket.readData = append(socket.readData, data...)
 	return nil
 }
 
@@ -400,8 +438,7 @@ func (n *Network) SocketRead(owner OwnerID, id ServiceID, size uint64) ([]byte, 
 		return nil, fmt.Errorf("%w: socket read exceeds host limits", ErrLimitExceeded)
 	}
 	result := cloneBytes(socket.readData[:count])
-	copy(socket.readData, socket.readData[count:])
-	socket.readData = socket.readData[:uint64(len(socket.readData))-count]
+	socket.readData = consumeNetworkBytes(socket.readData, int(count))
 	return result, nil
 }
 
@@ -620,12 +657,7 @@ func (n *Network) SerialWrite(owner OwnerID, id ServiceID, data []byte) (int, er
 	}
 	// Nothing reads a serial port's written bytes back; they are a record of
 	// what the title sent, and a long session must not fill it (issue #664).
-	port.writeData = n.dropOldestFor(port.writeData, len(data))
-	if err := n.checkAppend(uint64(len(port.writeData)), uint64(len(data))); err != nil {
-		return 0, err
-	}
-	port.writeData = append(port.writeData, data...)
-	return len(data), nil
+	return n.appendWrite(&port.writeBuffer, data, true)
 }
 
 func (n *Network) InjectSerialRead(
@@ -645,8 +677,6 @@ func (n *Network) InjectSerialRead(
 	if err := n.checkAppend(uint64(len(port.readData)), uint64(len(data))); err != nil {
 		return err
 	}
-	oldLength := len(port.readData)
-	port.readData = append(port.readData, data...)
 	if _, err := bus.Enqueue(Event{
 		At:        durationFromInt64(at),
 		Kind:      EventSerialComplete,
@@ -655,9 +685,9 @@ func (n *Network) InjectSerialRead(
 		Name:      "read",
 		Value:     int64(len(data)),
 	}); err != nil {
-		port.readData = port.readData[:oldLength]
 		return err
 	}
+	port.readData = append(port.readData, data...)
 	return nil
 }
 
@@ -677,8 +707,7 @@ func (n *Network) SerialRead(owner OwnerID, id ServiceID, size uint64) ([]byte, 
 	}
 	count := min(size, uint64(len(port.readData)))
 	result := cloneBytes(port.readData[:count])
-	copy(port.readData, port.readData[count:])
-	port.readData = port.readData[:uint64(len(port.readData))-count]
+	port.readData = consumeNetworkBytes(port.readData, int(count))
 	return result, nil
 }
 
@@ -728,7 +757,7 @@ func (n *Network) Snapshot() NetworkState {
 			ID: socket.id, Owner: socket.owner, Domain: socket.domain,
 			Type: socket.socketType, State: socket.state, Host: socket.host,
 			Address: socket.address, Port: socket.port,
-			ReadData: cloneBytes(socket.readData), WriteData: cloneBytes(socket.writeData),
+			ReadData: cloneBytes(socket.readData), WriteData: socket.orderedCopy(),
 			LocalCursor: socket.localCursor, LocalFile: socket.localFile,
 		})
 	}
@@ -739,7 +768,7 @@ func (n *Network) Snapshot() NetworkState {
 		port := n.serial[id]
 		state.Serial = append(state.Serial, SerialState{
 			ID: id, Owner: port.owner, Port: port.port, State: port.state,
-			ReadData: cloneBytes(port.readData), WriteData: cloneBytes(port.writeData),
+			ReadData: cloneBytes(port.readData), WriteData: port.orderedCopy(),
 		})
 	}
 	return state
@@ -785,7 +814,7 @@ func (n *Network) Restore(state NetworkState) error {
 			id: saved.ID, owner: saved.Owner, domain: saved.Domain,
 			socketType: saved.Type, state: saved.State, host: saved.Host,
 			address: saved.Address, port: saved.Port,
-			readData: cloneBytes(saved.ReadData), writeData: cloneBytes(saved.WriteData),
+			readData: cloneBytes(saved.ReadData), writeBuffer: writeBuffer{writeData: cloneBytes(saved.WriteData)},
 			localCursor: saved.LocalCursor, localFile: saved.LocalFile,
 		}
 		previous = saved.ID
@@ -853,7 +882,7 @@ func (n *Network) Restore(state NetworkState) error {
 		candidate.serial[saved.ID] = &modeledSerial{
 			id: saved.ID, owner: saved.Owner, port: saved.Port,
 			state: saved.State, readData: cloneBytes(saved.ReadData),
-			writeData: cloneBytes(saved.WriteData),
+			writeBuffer: writeBuffer{writeData: cloneBytes(saved.WriteData)},
 		}
 		previous = saved.ID
 	}

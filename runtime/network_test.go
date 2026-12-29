@@ -256,3 +256,93 @@ func TestNetworkRejectsEmbeddedNULAndNonCanonicalReplayHeaders(t *testing.T) {
 		t.Fatalf("decodeHTTPReplayResponse non-canonical header error = %v", err)
 	}
 }
+
+func TestNetworkReleasesLargeDrainedBuffers(t *testing.T) {
+	s, err := NewServices(Config{})
+	check(t, err)
+	n := s.Network
+	id := localSocket(t, s, "localhost", 1234)
+	port, err := n.OpenSerial(1, 0)
+	check(t, err)
+	data := bytes.Repeat([]byte{0x55}, 256<<10)
+	check(t, n.InjectSocketRead(1, id, data, 0, s.Events))
+	check(t, n.InjectSerialRead(1, port, data, 0, s.Events))
+	_, err = n.SocketWrite(1, id, data)
+	check(t, err)
+	check(t, n.ConsumeSocketWritten(1, id, data))
+	got, err := n.SocketRead(1, id, uint64(len(data)))
+	check(t, err)
+	if !bytes.Equal(got, data) {
+		t.Fatal("socket payload changed")
+	}
+	got, err = n.SerialRead(1, port, uint64(len(data)-1))
+	check(t, err)
+	if !bytes.Equal(got, data[:len(data)-1]) || !bytes.Equal(n.serial[port].readData, data[len(data)-1:]) {
+		t.Fatal("serial payload changed")
+	}
+	if cap(n.sockets[id].readData) != 0 || cap(n.sockets[id].writeData) != 0 || cap(n.serial[port].readData) > 64<<10 {
+		t.Fatal("drained buffers retained burst allocations")
+	}
+}
+
+func TestRollingWritesCheckTotalQuotaBeforeDroppingBytes(t *testing.T) {
+	limits := DefaultNetworkLimits()
+	limits.MaxBufferBytes, limits.MaxTotalBytes = 8, 10
+	n, err := NewNetwork(NewRegistry(16), limits)
+	check(t, err)
+	a, err := n.OpenSerial(1, 0)
+	check(t, err)
+	b, err := n.OpenSerial(1, 1)
+	check(t, err)
+	_, err = n.SerialWrite(1, a, []byte("abcdef"))
+	check(t, err)
+	_, err = n.SerialWrite(1, b, []byte("1234"))
+	check(t, err)
+	before := n.Snapshot()
+	count, err := n.SerialWrite(1, a, []byte("xyz"))
+	if count != 0 || !errors.Is(err, ErrLimitExceeded) || !reflect.DeepEqual(before, n.Snapshot()) {
+		t.Fatalf("failed serial write changed state: count=%d err=%v", count, err)
+	}
+}
+
+func TestRollingWritesPreserveOrderAcrossWrapAndAcknowledge(t *testing.T) {
+	config := DefaultConfig()
+	config.Limits.Network.MaxBufferBytes = 8
+	s, err := NewServices(config)
+	check(t, err)
+	id := localSocket(t, s, "localhost", 1234)
+	serial, err := s.Network.OpenSerial(1, 0)
+	check(t, err)
+	want := ""
+	for _, payload := range []string{"abcdef", "ghijk", "lmnop", "qrstuvwx", "yz"} {
+		_, err = s.WriteSocketRequest(1, id, []byte(payload))
+		check(t, err)
+		_, err = s.Network.SerialWrite(1, serial, []byte(payload))
+		check(t, err)
+		want += payload
+		want = want[max(0, len(want)-8):]
+		state := s.Network.Snapshot()
+		if string(state.Sockets[0].WriteData) != want || string(state.Serial[0].WriteData) != want {
+			t.Fatalf("want %q, got socket %q serial %q", want, state.Sockets[0].WriteData, state.Serial[0].WriteData)
+		}
+	}
+	if !errors.Is(s.Network.ConsumeSocketWritten(1, id, []byte("bad")), ErrInvalidState) {
+		t.Fatal("accepted a mismatched prefix")
+	}
+	check(t, s.Network.ConsumeSocketWritten(1, id, []byte(want[:7])))
+	_, err = s.WriteSocketRequest(1, id, []byte("!"))
+	check(t, err)
+	got, err := s.Network.SocketWritten(1, id)
+	check(t, err)
+	if string(got) != want[7:]+"!" {
+		t.Fatalf("after acknowledgement: %q", got)
+	}
+	one := []byte("x")
+	if allocs := testing.AllocsPerRun(100, func() {
+		if _, err := s.Network.SerialWrite(1, serial, one); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("full serial log allocated %f times per write", allocs)
+	}
+}
