@@ -483,6 +483,11 @@ func (r *Runtime) newJavaImage(source image.Image) (uint32, error) {
 }
 
 func (r *Runtime) releaseUnreachableJavaImageServices(dead func(uint32) bool) {
+	for instance := range r.blitCaches {
+		if dead(instance) {
+			r.invalidateKTFBlitCache(instance)
+		}
+	}
 	for instance := range r.imageServices {
 		if dead(instance) {
 			r.dropJavaImageSurface(instance)
@@ -870,14 +875,18 @@ type ktfBlitCache struct {
 	pix    []uint16
 	opaque []byte
 	w, h   int
+	used   uint64
 }
+
+const ktfBlitCacheByteLimit = 16 << 20
+const ktfBlitCacheEntryLimit = 1024
 
 // newKTFBlitCache copies opaque sources and otherwise runs step 1 of
 // drawNRGBAOver's inner loop once per source pixel (uint32(c)*
 // 0x101*a/0xff, in that order, including the intermediate truncation from
 // integer division) so the composite that reads the cache back stays bit
 // for bit identical to running drawNRGBAOver fresh every frame.
-func newKTFBlitCache(source *image.NRGBA) *ktfBlitCache {
+func newKTFBlitCache(source *image.NRGBA, opaque bool) *ktfBlitCache {
 	bounds := source.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 	cache := &ktfBlitCache{
@@ -887,7 +896,7 @@ func newKTFBlitCache(source *image.NRGBA) *ktfBlitCache {
 	// An opaque source's NRGBA bytes are already exactly the RGBA result of
 	// draw.Over. Keep that representation to copy rows on every subsequent
 	// draw, using half the storage of the intermediate alpha cache.
-	if source.Opaque() {
+	if opaque {
 		cache.opaque = make([]byte, width*height*4)
 		for row := 0; row < height; row++ {
 			start := source.PixOffset(bounds.Min.X, bounds.Min.Y+row)
@@ -1065,7 +1074,8 @@ func (r *Runtime) drawKTFJavaImageFast(
 	if !ok {
 		return false
 	}
-	cache := r.ensureKTFBlitCache(imageAddress, nrgba)
+	visiblePixels := uint64(clippedRect.Dx()) * uint64(clippedRect.Dy())
+	cache := r.ensureKTFBlitCache(imageAddress, nrgba, visiblePixels)
 	if cache == nil {
 		return false
 	}
@@ -1094,6 +1104,7 @@ func (r *Runtime) drawKTFJavaImageFast(
 func (r *Runtime) ensureKTFBlitCache(
 	imageAddress uint32,
 	source *image.NRGBA,
+	visiblePixels uint64,
 ) *ktfBlitCache {
 	if imageAddress == 0 {
 		return nil
@@ -1101,13 +1112,42 @@ func (r *Runtime) ensureKTFBlitCache(
 	bounds := source.Bounds()
 	if cache := r.blitCaches[imageAddress]; cache != nil &&
 		cache.w == bounds.Dx() && cache.h == bounds.Dy() {
+		r.blitCacheUse++
+		cache.used = r.blitCacheUse
 		return cache
 	}
-	cache := newKTFBlitCache(source)
+	// Avoid scanning or allocating a whole image for a small clipped draw.
+	pixels := uint64(bounds.Dx()) * uint64(bounds.Dy())
+	if pixels == 0 || pixels > ktfBlitCacheByteLimit/4 || visiblePixels < (pixels+3)/4 {
+		return nil
+	}
+	opaque := source.Opaque()
+	bytes := pixels * 8
+	if opaque {
+		bytes = pixels * 4
+	}
+	if bytes > ktfBlitCacheByteLimit {
+		return nil
+	}
+	r.invalidateKTFBlitCache(imageAddress)
+	for len(r.blitCaches) >= ktfBlitCacheEntryLimit || r.blitCacheBytes+bytes > ktfBlitCacheByteLimit {
+		var oldestID uint32
+		var oldest *ktfBlitCache
+		for id, candidate := range r.blitCaches {
+			if oldest == nil || candidate.used < oldest.used {
+				oldestID, oldest = id, candidate
+			}
+		}
+		r.invalidateKTFBlitCache(oldestID)
+	}
+	cache := newKTFBlitCache(source, opaque)
 	if r.blitCaches == nil {
 		r.blitCaches = make(map[uint32]*ktfBlitCache)
 	}
+	r.blitCacheUse++
+	cache.used = r.blitCacheUse
 	r.blitCaches[imageAddress] = cache
+	r.blitCacheBytes += bytes
 	return cache
 }
 
@@ -1117,9 +1157,11 @@ func (r *Runtime) ensureKTFBlitCache(
 // (ktfGraphics.image) to know which mirror to refresh - so this reuses that
 // existing link rather than tracking image mutation a second way.
 func (r *Runtime) invalidateKTFBlitCache(imageAddress uint32) {
-	if imageAddress == 0 || r.blitCaches == nil {
+	cache := r.blitCaches[imageAddress]
+	if cache == nil {
 		return
 	}
+	r.blitCacheBytes -= uint64(cap(cache.pix))*2 + uint64(cap(cache.opaque))
 	delete(r.blitCaches, imageAddress)
 }
 

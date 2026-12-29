@@ -20,7 +20,7 @@ func TestKTFJavaImageCollectionReleasesUnreachablePixelsAndMirrors(t *testing.T)
 	check(t, err)
 	mirror, err := r.ensureJavaImageSurface(dead)
 	check(t, err)
-	r.ensureKTFBlitCache(dead, pixels)
+	r.ensureKTFBlitCache(dead, pixels, 4)
 
 	live, err := r.newJavaImage(image.NewRGBA(pixels.Bounds()))
 	check(t, err)
@@ -38,7 +38,7 @@ func TestKTFJavaImageCollectionReleasesUnreachablePixelsAndMirrors(t *testing.T)
 
 	r.CollectJavaHeapForTest()
 	if r.images[dead] != nil || r.blitCaches[dead] != nil ||
-		r.imageServices[dead] != 0 || r.imageSurfaceUse[dead] != 0 {
+		r.imageServices[dead] != 0 || r.imageSurfaceUse[dead] != 0 || r.blitCacheBytes != 0 {
 		t.Fatal("unreachable image still has pixels or cache entries")
 	}
 	if _, err := r.Services.Graphics.Descriptor(r.ServiceOwner, mirror); err == nil {

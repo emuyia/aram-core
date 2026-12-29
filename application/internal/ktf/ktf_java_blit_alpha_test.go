@@ -34,7 +34,7 @@ func TestKTFBlitCachedAlphaAndClippingMatchDraw(t *testing.T) {
 	for _, alpha := range []string{"opaque", "binary", "partial"} {
 		t.Run(alpha, func(t *testing.T) {
 			source := ktfAlphaSprite(alpha)
-			cache := newKTFBlitCache(source)
+			cache := newKTFBlitCache(source, source.Opaque())
 			got := image.NewRGBA(image.Rect(-5, -7, 91, 89))
 			for i := range got.Pix {
 				got.Pix[i] = byte(i*29 + 17)
@@ -56,7 +56,7 @@ func BenchmarkKTFBlitCachedAlpha(b *testing.B) {
 	for _, alpha := range []string{"opaque", "binary", "partial"} {
 		b.Run(alpha, func(b *testing.B) {
 			source := ktfAlphaSprite(alpha)
-			cache := newKTFBlitCache(source)
+			cache := newKTFBlitCache(source, source.Opaque())
 			destination := image.NewRGBA(image.Rect(0, 0, 64, 64))
 			b.ReportAllocs()
 			b.ResetTimer()

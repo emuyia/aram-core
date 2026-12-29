@@ -395,15 +395,11 @@ type Runtime struct {
 	sharedInputMethodHandler uint32
 	images                   map[uint32]image.Image
 	animateImages            map[uint32]*ktfAnimateImage
-	// blitCaches holds, per Image instance, the 16-bit premultiplied source
-	// pixels drawKTFJavaImageFast reuses across frames instead of asking
-	// image/draw to recompute them from the *image.NRGBA source on every
-	// blit (issue #217). It carries no host resource, so - like images
-	// itself - it is not a weak table (see weakTables' comment): entries are
-	// dropped explicitly by invalidateKTFBlitCache, never by the collector.
-	// A restored session starts it empty and fills it again as it draws,
-	// the same as imageSurfaceUse.
+	// blitCaches stores derived pixels for live Images. Collection and
+	// writes to the source remove entries. Restore starts with an empty cache.
 	blitCaches             map[uint32]*ktfBlitCache
+	blitCacheBytes         uint64
+	blitCacheUse           uint64
 	defaultFont            uint32
 	frame                  *image.RGBA
 	Graphics               map[uint32]*ktfGraphics

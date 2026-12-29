@@ -9,6 +9,52 @@ import (
 	"testing"
 )
 
+func TestKTFBlitCacheSkipsSmallClippedDraw(t *testing.T) {
+	source := image.NewNRGBA(image.Rect(0, 0, 512, 512))
+	source.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 128})
+	dst := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	want := image.NewRGBA(dst.Bounds())
+	draw.Draw(want, want.Bounds(), source, source.Bounds().Min, draw.Over)
+	runtime := &Runtime{images: map[uint32]image.Image{1: source}}
+	state := &ktfGraphics{Target: dst, clip: dst.Bounds()}
+	runtime.drawKTFJavaImageRaw(state, 1, source, 0, 0, 0)
+	if len(runtime.blitCaches) != 0 || runtime.blitCacheBytes != 0 {
+		t.Fatal("drawing one pixel cached an entire source image")
+	}
+	if !bytes.Equal(dst.Pix, want.Pix) {
+		t.Fatalf("clipped pixel = %v, want %v", dst.Pix, want.Pix)
+	}
+}
+
+func TestKTFBlitCacheEvictsLeastRecentlyUsedByBytes(t *testing.T) {
+	const edge = 512
+	const pixels = edge * edge
+	const entries = ktfBlitCacheByteLimit / (pixels * 8)
+	source := image.NewNRGBA(image.Rect(0, 0, edge, edge))
+	dst := image.NewRGBA(source.Bounds())
+	state := &ktfGraphics{Target: dst, clip: dst.Bounds()}
+	runtime := &Runtime{}
+	for index := range entries {
+		runtime.drawKTFJavaImageRaw(state, uint32(index+1), source, 0, 0, 0)
+	}
+	first := runtime.blitCaches[1]
+	if first == nil || runtime.blitCacheBytes != ktfBlitCacheByteLimit {
+		t.Fatalf("warm cache holds %d entries and %d bytes", len(runtime.blitCaches), runtime.blitCacheBytes)
+	}
+	runtime.drawKTFJavaImageRaw(state, 1, source, 0, 0, 0)
+	runtime.drawKTFJavaImageRaw(state, entries+1, source, 0, 0, 0)
+	if runtime.blitCaches[1] != first || runtime.blitCaches[2] != nil || runtime.blitCaches[entries+1] == nil {
+		t.Fatal("cache did not replace the least recently drawn image")
+	}
+	if len(runtime.blitCaches) != entries || runtime.blitCacheBytes != ktfBlitCacheByteLimit {
+		t.Fatalf("cache holds %d entries and %d bytes after eviction", len(runtime.blitCaches), runtime.blitCacheBytes)
+	}
+	runtime.invalidateKTFBlitCache(1)
+	if runtime.blitCacheBytes != ktfBlitCacheByteLimit-pixels*8 {
+		t.Fatalf("cache holds %d bytes after invalidation", runtime.blitCacheBytes)
+	}
+}
+
 // TestKTFBlitFastPathMatchesDrawNRGBAOver is the regression issue #217 asks
 // for: drawKTFJavaImageFast's hand-written composite has to be bit-identical
 // to image/draw's drawNRGBAOver, not merely close - a cached 8-bit
