@@ -405,6 +405,9 @@ func (vm *VM) installRecordEnumerationNatives() {
 			return Value{}, false, err
 		}
 		reference := vm.NewObject("javax/microedition/rms/RecordEnumeration", nil)
+		// The filter and comparator can collect before Java receives the result.
+		vm.pushNativeRoots(ReferenceValue(reference))
+		defer vm.popNativeRoots()
 		object, _ := vm.Object(reference)
 		object.Fields[rmsEnumStoreField] = ReferenceValue(receiver)
 		object.Fields[rmsEnumFilterField] = args[0]

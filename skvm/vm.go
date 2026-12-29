@@ -145,9 +145,8 @@ type VM struct {
 	// From then on a number may still name a live object, so takeReference
 	// has to look before it hands one out (issue #683).
 	referencesReused bool
-	// nativeRoots holds the receiver and arguments of every native method
-	// now running. They have left the Java stack, so nothing else names
-	// them should a collection run inside the native.
+	// nativeRoots holds arguments and temporary objects that host code needs
+	// while they are outside a Java frame.
 	nativeRoots     [][]Value
 	threadFrameBase int
 	threadBudget    uint64
@@ -834,6 +833,12 @@ func (vm *VM) InvokeStatic(
 	className, name, descriptor string,
 	args ...Value,
 ) (Value, bool, error) {
+	if len(args) != 0 {
+		// Host-supplied arguments have no caller frame to keep them live
+		// while an initializer or a native target runs.
+		vm.pushNativeRoots(args...)
+		defer vm.popNativeRoots()
+	}
 	budget := vm.remainingBudget()
 	if err := vm.ensureInitialized(ctx, className, &budget); err != nil {
 		return Value{}, false, err

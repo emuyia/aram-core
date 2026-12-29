@@ -1292,12 +1292,14 @@ func (vm *VM) stepWithDone(
 			}
 			current.push(value)
 		case 0xb3: // putstatic
+			// Initialization can run guest code, including GC. Keep the value
+			// on the operand stack until the initializer completes.
+			if err := vm.ensureInitialized(ctx, owner, budget); err != nil {
+				return stepResult{}, err
+			}
 			value, popErr := current.pop()
 			if popErr != nil {
 				return stepResult{}, popErr
-			}
-			if err := vm.ensureInitialized(ctx, owner, budget); err != nil {
-				return stepResult{}, err
 			}
 			if runtime, loaded := vm.classes[owner]; loaded {
 				runtime.static[key] = value
@@ -1676,6 +1678,13 @@ func (vm *VM) invoke(
 	if err != nil {
 		return Value{}, false, err
 	}
+	if opcode == 0xb8 {
+		// Leave the arguments on the operand stack while the initializer can
+		// collect garbage or yield and cause this instruction to be retried.
+		if err := vm.ensureInitialized(ctx, reference.Class, budget); err != nil {
+			return Value{}, false, err
+		}
+	}
 	args := make([]Value, len(parameters))
 	for position := len(args) - 1; position >= 0; position-- {
 		args[position], err = current.pop()
@@ -1706,12 +1715,6 @@ func (vm *VM) invoke(
 		}
 		targetClass = object.Class
 	}
-	if opcode == 0xb8 {
-		if err := vm.ensureInitialized(ctx, reference.Class, budget); err != nil {
-			return Value{}, false, err
-		}
-	}
-
 	var class *Class
 	var method Method
 	var found bool

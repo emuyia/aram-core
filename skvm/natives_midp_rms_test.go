@@ -34,6 +34,57 @@ func TestMIDPRecordStoreMetadataAndEnumeration(t *testing.T) {
 	}
 }
 
+func TestMIDPRecordEnumerationSurvivesCollectionInCallbacks(t *testing.T) {
+	const storeClass = "javax/microedition/rms/RecordStore"
+	const enumerationClass = "javax/microedition/rms/RecordEnumeration"
+	const filterClass = "javax/microedition/rms/RecordFilter"
+	const comparatorClass = "javax/microedition/rms/RecordComparator"
+	for index, name := range []string{"filter", "comparator"} {
+		t.Run(name, func(t *testing.T) {
+			vm, err := New(nil)
+			check(t, err)
+			callbacks := &Class{
+				Name:             "Callbacks",
+				Interfaces:       []string{filterClass, comparatorClass},
+				referenceIndices: []uint16{0, 1},
+				references:       []Reference{{Kind: ReferenceMethod, Class: "java/lang/System", Name: "gc", Descriptor: "()V"}},
+				Methods: []Method{
+					{Name: "matches", Descriptor: "([B)Z", MaxLocals: 2, MaxStack: 1, Code: []byte{0xb8, 0, 1, 0x04, 0xac}},
+					{Name: "compare", Descriptor: "([B[B)I", MaxLocals: 3, MaxStack: 1, Code: []byte{0xb8, 0, 1, 0x03, 0xac}},
+				},
+			}
+			vm.classes[callbacks.Name] = &runtimeClass{class: callbacks}
+			callback := vm.NewObject(callbacks.Name, nil)
+			store := mustReference(t, invokeTestNative(t, vm, storeClass, "openRecordStore",
+				"(Ljava/lang/String;Z)L"+storeClass+";", 0, ReferenceValue(vm.NewString("scores")), IntValue(1)))
+			for _, item := range []byte{1, 2} {
+				data := vm.NewByteArray([]byte{item})
+				invokeTestNative(t, vm, storeClass, "addRecord", "([BII)I", store, ReferenceValue(data), IntValue(0), IntValue(1))
+			}
+			args := []Value{ReferenceValue(0), ReferenceValue(0), IntValue(0)}
+			args[index] = ReferenceValue(callback)
+			unreachable := vm.NewString("unreachable")
+			native := vm.natives[nativeKey{storeClass, "enumerateRecords", "(L" + filterClass + ";L" + comparatorClass + ";Z)L" + enumerationClass + ";"}]
+			value, hasValue, err := vm.callNative(t.Context(), native, store, args)
+			check(t, err)
+			if !hasValue {
+				t.Fatal("enumerateRecords did not return an object")
+			}
+			if _, live := vm.Object(unreachable); live {
+				t.Fatal("callback did not collect the unreachable object")
+			}
+			enumeration := mustReference(t, value)
+			if got := mustInt(t, invokeTestNative(t, vm, enumerationClass, "numRecords", "()I", enumeration)); got != 2 {
+				t.Fatalf("enumeration count = %d, want 2", got)
+			}
+			check(t, vm.collectGarbage())
+			if _, live := vm.Object(enumeration); live {
+				t.Fatal("enumeration remained rooted after the native returned")
+			}
+		})
+	}
+}
+
 func TestMIDPRecordStoreCloseIsEnforced(t *testing.T) {
 	vm, err := New(map[string][]byte{})
 	check(t, err)

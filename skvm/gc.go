@@ -428,7 +428,17 @@ func (vm *VM) callNative(
 	if receiver != 0 {
 		held = append([]Value{ReferenceValue(receiver)}, args...)
 	}
-	vm.nativeRoots = append(vm.nativeRoots, held)
-	defer func() { vm.nativeRoots = vm.nativeRoots[:len(vm.nativeRoots)-1] }()
+	vm.pushNativeRoots(held...)
+	defer vm.popNativeRoots()
 	return native(ctx, vm, receiver, args)
+}
+
+func (vm *VM) pushNativeRoots(values ...Value) {
+	vm.nativeRoots = append(vm.nativeRoots, values)
+}
+
+func (vm *VM) popNativeRoots() {
+	last := len(vm.nativeRoots) - 1
+	vm.nativeRoots[last] = nil
+	vm.nativeRoots = vm.nativeRoots[:last]
 }
