@@ -6,6 +6,7 @@ import (
 	"image"
 	"math"
 	"sort"
+	"sync"
 
 	"github.com/mirusu400/aram-core/internal/performance"
 )
@@ -217,6 +218,14 @@ func cloneFrame(frame FrameSnapshot) FrameSnapshot {
 // Graphics owns storage-format-preserving surfaces, deterministic raster
 // operations, dirty tracking, and immutable RGBA presentation snapshots.
 type Graphics struct {
+	// Presentation readers may run alongside the guest. The guest remains
+	// the sole owner of mutable surfaces. Protect the committed copy, its
+	// sequence and its lazy hash together, including when storage is reused.
+	frameMu sync.Mutex
+	graphicsData
+}
+
+type graphicsData struct {
 	registry        *Registry
 	limits          GraphicsLimits
 	surfaces        map[ServiceID]*surface
@@ -247,11 +256,11 @@ func NewGraphics(registry *Registry, limits GraphicsLimits) (*Graphics, error) {
 	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
-	return &Graphics{
+	return &Graphics{graphicsData: graphicsData{
 		registry: registry,
 		limits:   limits,
 		surfaces: make(map[ServiceID]*surface),
-	}, nil
+	}}, nil
 }
 
 func (g *Graphics) CreateSurface(owner OwnerID, descriptor SurfaceDescriptor) (ServiceID, error) {
@@ -645,6 +654,8 @@ func (g *Graphics) ScaledBlit(
 }
 
 func (g *Graphics) Present(owner OwnerID, id ServiceID, requested Rectangle) (FrameSnapshot, error) {
+	g.frameMu.Lock()
+	defer g.frameMu.Unlock()
 	frame, err := g.presentCommit(owner, id, requested)
 	if err != nil {
 		return FrameSnapshot{}, err
@@ -663,6 +674,8 @@ func (g *Graphics) PresentCommit(
 	id ServiceID,
 	requested Rectangle,
 ) (FramePresentation, error) {
+	g.frameMu.Lock()
+	defer g.frameMu.Unlock()
 	frame, err := g.presentCommit(owner, id, requested)
 	if err != nil {
 		return FramePresentation{}, err
@@ -802,6 +815,8 @@ func (g *Graphics) RGBARowsInto(
 }
 
 func (g *Graphics) LastFrame() FrameSnapshot {
+	g.frameMu.Lock()
+	defer g.frameMu.Unlock()
 	g.hashLastFrame()
 	return cloneFrame(g.lastFrame)
 }
@@ -813,12 +828,16 @@ func (g *Graphics) LastFrame() FrameSnapshot {
 // computed lazily and cached until a changed commit, so unchanged screens need
 // not be re-copied and re-uploaded.
 func (g *Graphics) LastFramePresentation() (uint64, [sha256.Size]byte) {
+	g.frameMu.Lock()
+	defer g.frameMu.Unlock()
 	return g.lastFrame.Sequence, g.hashLastFrame()
 }
 
 // CopyLastFrameRGBA copies the committed pixels into caller-owned row storage
 // without allocating or exposing the service's backing slice.
 func (g *Graphics) CopyLastFrameRGBA(destination []byte, stride int) error {
+	g.frameMu.Lock()
+	defer g.frameMu.Unlock()
 	frame := g.lastFrame
 	if frame.Sequence == 0 || frame.Width <= 0 || frame.Height <= 0 {
 		return fmt.Errorf("%w: no presented frame", ErrNotFound)
@@ -848,6 +867,25 @@ func (g *Graphics) CopyLastFrameRGBA(destination []byte, stride int) error {
 // twice: once to detach the snapshot from the service and again to build the
 // image.
 func (g *Graphics) LastFrameImage() *image.RGBA {
+	g.frameMu.Lock()
+	defer g.frameMu.Unlock()
+	return g.lastFrameImageLocked()
+}
+
+// LastFrameImageSince returns the sequence, digest and detached pixels from
+// one commit. Sequence zero means no frame. A matching previous digest skips
+// the pixel copy and returns a nil image. Pass nil to force a copy.
+func (g *Graphics) LastFrameImageSince(previous *[sha256.Size]byte) (uint64, [sha256.Size]byte, *image.RGBA) {
+	g.frameMu.Lock()
+	defer g.frameMu.Unlock()
+	hash := g.hashLastFrame()
+	if previous != nil && hash == *previous {
+		return g.lastFrame.Sequence, hash, nil
+	}
+	return g.lastFrame.Sequence, hash, g.lastFrameImageLocked()
+}
+
+func (g *Graphics) lastFrameImageLocked() *image.RGBA {
 	if g.lastFrame.Sequence == 0 ||
 		g.lastFrame.Width <= 0 ||
 		g.lastFrame.Height <= 0 {
@@ -864,6 +902,8 @@ func (g *Graphics) LastFrameImage() *image.RGBA {
 }
 
 func (g *Graphics) Snapshot() GraphicsState {
+	g.frameMu.Lock()
+	defer g.frameMu.Unlock()
 	g.hashLastFrame()
 	state := GraphicsState{
 		Limits:          g.limits,
@@ -891,6 +931,8 @@ func (g *Graphics) Snapshot() GraphicsState {
 }
 
 func (g *Graphics) Restore(state GraphicsState) error {
+	g.frameMu.Lock()
+	defer g.frameMu.Unlock()
 	if err := state.Limits.Validate(); err != nil ||
 		len(state.Surfaces) > int(state.Limits.MaxSurfaces) {
 		return fmt.Errorf("%w: invalid graphics state limits", ErrInvalidState)

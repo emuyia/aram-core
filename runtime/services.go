@@ -511,7 +511,9 @@ func (s *Services) restore(state ServicesState, mode packageDataMode, check func
 	*s.Events = *candidate.Events
 	*s.Input = *candidate.Input
 	*s.Timers = *candidate.Timers
-	*s.Graphics = *candidate.Graphics
+	s.Graphics.frameMu.Lock()
+	s.Graphics.graphicsData = candidate.Graphics.graphicsData
+	s.Graphics.frameMu.Unlock()
 	*s.Assets = *candidate.Assets
 	*s.Storage = *candidate.Storage
 	*s.Media = *candidate.Media

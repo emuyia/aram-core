@@ -274,6 +274,12 @@ func sampleCursor(elapsed time.Duration, sampleRate int) uint64 {
 func (m *Machine) GuestTime() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.presentationTimeLocked()
+}
+
+// An active slice advances its clock without m.mu. Presentation reads the
+// same stable boundary as input scheduling until the slice returns.
+func (m *Machine) presentationTimeLocked() time.Duration {
 	if m.execution.active {
 		return m.execution.startedAt
 	}

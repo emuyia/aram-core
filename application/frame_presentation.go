@@ -54,7 +54,7 @@ func (m *Machine) VideoPresentation() machinecore.VideoPresentation {
 	return machinecore.VideoPresentation{
 		Image:      frame,
 		Sequence:   sequence,
-		GuestNS:    int64(m.guestTimeLocked()),
+		GuestNS:    int64(m.presentationTimeLocked()),
 		Generation: m.audioGenerationValue(),
 	}
 }
@@ -63,21 +63,17 @@ func (m *Machine) VideoPresentation() machinecore.VideoPresentation {
 // Callers hold m.mu.
 func (m *Machine) framePresentationLocked() (image.Image, uint64) {
 	if m.ktf != nil && m.ktf.Services != nil {
-		sequence, hash := m.ktf.Services.Graphics.LastFramePresentation()
+		var previous *[sha256.Size]byte
+		if m.presentation.image != nil && m.presentation.hashed &&
+			!m.anchorModeChangedLocked(m.frame.Bounds().Dx()) {
+			previous = &m.presentation.hash
+		}
+		sequence, hash, presented := m.ktf.Services.Graphics.LastFrameImageSince(previous)
 		if sequence == 0 {
 			return m.publishBlankFrame()
 		}
-		if m.presentation.image != nil &&
-			m.presentation.hashed &&
-			m.presentation.hash == hash &&
-			!m.anchorModeChangedLocked(m.frame.Bounds().Dx()) {
-			return m.presentation.image, m.presentation.sequence
-		}
-		// KTF Java paint callbacks draw cooperatively across several host
-		// quanta, so only the graphics service's committed frame may be shown.
-		presented := m.ktf.Services.Graphics.LastFrameImage()
 		if presented == nil {
-			return m.publishBlankFrame()
+			return m.presentation.image, m.presentation.sequence
 		}
 		output := m.anchoredFrameLocked(presented)
 		if output == nil {

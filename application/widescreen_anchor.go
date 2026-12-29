@@ -171,7 +171,7 @@ func (m *Machine) anchoredFrameLocked(frame *image.RGBA) *image.RGBA {
 	if native == 0 {
 		return nil
 	}
-	now := m.guestTimeLocked()
+	now := m.presentationTimeLocked()
 	layout, empty := measureLeftAnchor(frame, native)
 	m.leftAnchor.observe(empty, now)
 	if !empty || !m.leftAnchor.centred(now) {
@@ -189,5 +189,5 @@ func (m *Machine) anchorModeChangedLocked(frameWidth int) bool {
 	if m.leftAnchorNativeLocked(frameWidth) == 0 {
 		return m.presentation.centred
 	}
-	return m.leftAnchor.centred(m.guestTimeLocked()) != m.presentation.centred
+	return m.leftAnchor.centred(m.presentationTimeLocked()) != m.presentation.centred
 }

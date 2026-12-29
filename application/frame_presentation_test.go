@@ -195,3 +195,45 @@ func TestKTFFramePresentationSurvivesDirtyIdenticalCommitsAndRestore(t *testing.
 		t.Fatal("a reused guest commit sequence hid different restored pixels")
 	}
 }
+
+func TestKTFPresentationDuringExecution(t *testing.T) {
+	m, g, surface := presentedKTFMachine(t)
+	clock, err := shared.NewClock(0, 0, "ko")
+	check(t, err)
+	m.ktf.Services.Clock = clock
+	present := func(red byte) error {
+		if err := g.Clear(1, surface, shared.RGB(red, 0, 0)); err != nil {
+			return err
+		}
+		_, err := g.PresentCommit(1, surface, shared.Rectangle{})
+		return err
+	}
+	check(t, present(1))
+	check(t, m.execute(func() error {
+		check(t, clock.Advance(1))
+		done := make(chan error, 1)
+		go func() {
+			for i := range 1000 {
+				if err := present(byte(i)); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+		for range 1000 {
+			frame := m.VideoPresentation()
+			if frame.GuestNS != 0 {
+				t.Fatalf("uncommitted clock: %d", frame.GuestNS)
+			}
+			if sha256.Sum256(frame.Image.(*image.RGBA).Pix) != m.presentation.hash {
+				t.Fatal("digest and image are from different commits")
+			}
+			_ = m.Framebuffer()
+		}
+		return <-done
+	}))
+	if got := m.VideoPresentation().GuestNS; got != 1 {
+		t.Fatalf("clock after execution = %d", got)
+	}
+}
