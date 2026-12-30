@@ -12,6 +12,49 @@ func TestDisplayHasNoFrameBeforeFlush(t *testing.T) {
 	}
 }
 
+func TestDisplayReusesOnlyUnchangedPublishedPixels(t *testing.T) {
+	d := NewDisplay(4, 3)
+	red := color.RGBA{R: 255, A: 255}
+	blue := color.RGBA{B: 255, A: 255}
+	d.Clear(red)
+	first := d.Flush().(*image.RGBA)
+	if d.Flush() != first {
+		t.Fatal("identical full flush replaced the frame")
+	}
+	d.Clear(blue)
+	second := d.FlushPartial(1, 1, 2, 2).(*image.RGBA)
+	if first.RGBAAt(1, 1) != red || second.RGBAAt(1, 1) != blue || second.RGBAAt(0, 0) != red {
+		t.Fatal("partial flush modified the old frame or pixels outside the rectangle")
+	}
+	if d.FlushPartial(1, 1, 2, 2) != second || d.FlushPartial(3, 2, 0, 0) != second {
+		t.Fatal("unchanged or empty rectangle replaced the frame")
+	}
+	last := d.Flush().(*image.RGBA)
+	if last.RGBAAt(0, 0) != blue || second.RGBAAt(0, 0) != red {
+		t.Fatal("full flush did not preserve the previous partial frame")
+	}
+}
+
+func TestDisplayReusesUnpublishedAndSavedBuffers(t *testing.T) {
+	d := NewDisplay(4, 3)
+	d.flush(d.working.Bounds())
+	unpublished := d.latest
+	d.SaveLCD()
+	saved := d.saved
+	d.Clear(color.White)
+	d.flushPartial(0, 0, 1, 1)
+	d.SaveLCD()
+	d.Clear(color.Black)
+	d.flush(d.working.Bounds())
+	if d.latest != unpublished || d.saved != saved {
+		t.Fatal("private LCD buffers were replaced")
+	}
+	d.RestoreLCD()
+	if d.working.RGBAAt(0, 0) != (color.RGBA{255, 255, 255, 255}) || d.latest.RGBAAt(0, 0) != (color.RGBA{A: 255}) {
+		t.Fatal("saved and flushed pixels were not independent")
+	}
+}
+
 func TestCandidateDisplayPositionsImageAnchorAndPresentsCopy(t *testing.T) {
 	display := NewDisplay(120, 80)
 	display.Clear(color.White)

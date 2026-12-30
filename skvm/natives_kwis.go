@@ -209,9 +209,12 @@ func (vm *VM) installKWISNatives() {
 			return ReferenceValue(vm.NewObject(
 				"org/kwis/msp/lcdui/Graphics",
 				&graphicsState{
-					width: state.width, height: state.height,
-					surface: state.surface, font: vm.defaultFont,
-					color: 0xff000000,
+					width:   state.width,
+					height:  state.height,
+					surface: state.surface,
+					image:   receiver,
+					font:    vm.defaultFont,
+					color:   0xff000000,
 				},
 			)), true, nil
 		},

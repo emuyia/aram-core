@@ -121,7 +121,6 @@ func (m *gnex32Machine) LoadState(input io.Reader) error {
 	m.state = parsed.state
 	m.mediaOutputRevision = candidate.AudioOutputRevision()
 	m.presentation = framePresentationCache{}
-	m.presentationCount = 0
 	// Generation belongs to the host. Loading the same state twice must
 	// invalidate buffered samples twice, even when guest time is identical.
 	m.nextGNEX32AudioGenerationLocked(candidate.AudioTime())

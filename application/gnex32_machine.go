@@ -113,7 +113,6 @@ type gnex32Machine struct {
 	audioCursorValid       bool
 	mediaOutputRevision    uint64
 	presentation           framePresentationCache
-	presentationCount      uint64
 }
 
 func (f Factory) createGNEX32Machine(ctx context.Context, input *applicationInput) (machinecore.Machine, bool, error) {
@@ -319,7 +318,6 @@ func (m *gnex32Machine) Reset(ctx context.Context) (err error) {
 	m.runtime = runtime
 	m.mediaOutputRevision = runtime.AudioOutputRevision()
 	m.presentation = framePresentationCache{}
-	m.presentationCount = 0
 	m.nextGNEX32AudioGenerationLocked(0)
 	m.state = machinecore.StateReady
 	return nil
@@ -468,7 +466,7 @@ func (m *gnex32Machine) Framebuffer() image.Image {
 	if m.runtime == nil {
 		return nil
 	}
-	return m.runtime.Frame()
+	return m.runtime.FrameCopy()
 }
 
 func (m *gnex32Machine) GNEX32PresentCount() uint64 {

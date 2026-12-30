@@ -481,6 +481,7 @@ func snapshotNative(
 			Kind: "graphics", Width: int32(state.width), Height: int32(state.height),
 			Service: state.surface, Service2: state.font, Color: state.color,
 			Integer: state.stroke, Offset: int64(state.transparency256), Flag: state.xorMode,
+			Reference: state.image,
 		}, nil
 	case *dataInputState:
 		return nativeState{Kind: "data-input", Reference: state.stream}, nil
@@ -1206,6 +1207,7 @@ func restoreNative(saved nativeState) (any, nativeLink, error) {
 			width: int(saved.Width), height: int(saved.Height),
 			surface: saved.Service, font: saved.Service2, color: saved.Color,
 			stroke: saved.Integer, transparency256: uint16(saved.Offset), xorMode: saved.Flag,
+			image: saved.Reference,
 		}, nativeLink{}, nil
 	case "data-input":
 		return &dataInputState{stream: saved.Reference}, nativeLink{}, nil
@@ -1627,6 +1629,12 @@ func (vm *VM) validateNative(reference uint32, native any) error {
 		if err != nil || descriptor.Width != int32(state.width) ||
 			descriptor.Height != int32(state.height) {
 			return fmt.Errorf("load SKVM state: object %d invalid graphics surface", reference)
+		}
+		if state.image != 0 {
+			image, err := vm.image(state.image)
+			if err != nil || image.surface != state.surface {
+				return fmt.Errorf("load SKVM state: object %d invalid graphics image", reference)
+			}
 		}
 		if state.font != 0 {
 			if _, err := vm.services.Text.Metrics(vm.serviceOwner, state.font); err != nil {

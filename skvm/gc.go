@@ -85,7 +85,7 @@ func (vm *VM) SetApplicationReference(reference uint32) {
 func (vm *VM) collectGarbageWithRoots(extraRoots []uint32) error {
 	reachable := make(map[uint32]struct{}, len(vm.heap))
 	pending := make([]uint32, 0, len(vm.heap))
-	surfaceImages := make(map[shared.ServiceID][]uint32)
+	legacySurfaceImages := make(map[shared.ServiceID]uint32)
 	// A suspended audio call retains only a service ID. Keep the owning
 	// Java clips alive until the waiting thread can resume.
 	audioClips := make(map[shared.ServiceID][]uint32)
@@ -94,7 +94,10 @@ func (vm *VM) collectGarbageWithRoots(extraRoots []uint32) error {
 
 	for reference, object := range vm.heap {
 		value := reflect.ValueOf(object.Native)
-		if value.IsValid() && value.Kind() == reflect.Pointer && !value.IsNil() {
+		// Graphics aliases share drawing state, but each Java wrapper has its
+		// own lifetime. There is no service to release when a wrapper dies.
+		_, graphics := object.Native.(*graphicsState)
+		if !graphics && value.IsValid() && value.Kind() == reflect.Pointer && !value.IsNil() {
 			nativeAliases[object.Native] = append(
 				nativeAliases[object.Native],
 				reference,
@@ -107,10 +110,9 @@ func (vm *VM) collectGarbageWithRoots(extraRoots []uint32) error {
 			}
 		case *imageState:
 			if state.surface != 0 {
-				surfaceImages[state.surface] = append(
-					surfaceImages[state.surface],
-					reference,
-				)
+				if previous := legacySurfaceImages[state.surface]; previous == 0 || reference < previous {
+					legacySurfaceImages[state.surface] = reference
+				}
 			}
 		case *xFileState:
 			fileReferences[state] = reference
@@ -277,11 +279,13 @@ func (vm *VM) collectGarbageWithRoots(extraRoots []uint32) error {
 			markReference(fileReferences[state.file])
 			markReference(state.connection)
 		case *graphicsState:
-			// Image.getGraphics and Graphics2D aliases retain the image surface
-			// even though their native link is a service ID rather than a Java
-			// field.
-			for _, image := range surfaceImages[state.surface] {
-				markReference(image)
+			if state.image != 0 {
+				markReference(state.image)
+			} else if state.surface != vm.screenSurface {
+				// Older snapshots recorded only a surface ID. A single image
+				// owner keeps that surface alive even when decoding the same
+				// asset created many independent Java wrappers.
+				markReference(legacySurfaceImages[state.surface])
 			}
 		}
 	}

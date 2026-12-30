@@ -544,6 +544,18 @@ func parseGNEX32InputControl(control string) (uint16, error) {
 	return uint16(value), nil
 }
 
+// FrameCopy gives the caller writable pixels without sharing the LCD buffer.
+func (r *Runtime) FrameCopy() image.Image {
+	frame := r.display.latest
+	if frame == nil {
+		return nil
+	}
+	result := image.NewRGBA(frame.Bounds())
+	copy(result.Pix, frame.Pix)
+	return result
+}
+
+// Frame returns a read-only snapshot which remains valid across guest flushes.
 func (r *Runtime) Frame() image.Image   { return r.display.Frame() }
 func (r *Runtime) PresentCount() uint64 { return r.presents }
 func (r *Runtime) PC() int              { return r.vm.PC() }
@@ -1560,13 +1572,13 @@ func (r *Runtime) executeService(id uint16, stack []uint32) (ServiceResult, erro
 		}
 		return ServiceResult{Pop: 3}, nil
 	case 0x5f: // Flush
-		r.display.Flush()
+		r.display.flush(r.display.working.Bounds())
 		return ServiceResult{}, r.advanceSystemFrame()
 	case 0x60: // FlushPartial(x1, y1, x2, y2)
 		if last < 3 {
 			return ServiceResult{}, ErrStackUnderflow
 		}
-		r.display.FlushPartial(
+		r.display.flushPartial(
 			int32(stack[last-3]), int32(stack[last-2]),
 			int32(stack[last-1]), int32(stack[last]),
 		)

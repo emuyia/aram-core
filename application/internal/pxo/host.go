@@ -1,6 +1,7 @@
 package pxo
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -28,6 +29,11 @@ type MenuItem struct {
 	ID    uint32
 }
 
+type heapSpan struct {
+	address uint32
+	size    uint32
+}
+
 // Host supplies the small LG handset service surface used by PXO1 games.
 // Most of the game engine, resource decoder and renderer live in the guest;
 // the handset supplies raw work memory, persistent integer properties, an
@@ -45,7 +51,8 @@ type Host struct {
 	menuItems         []MenuItem
 	heapMapped        bool
 	framebufferMapped bool
-	heapCursor        uint32
+	heapAllocations   map[uint32]uint32
+	heapFree          []heapSpan // sorted by address, with adjacent spans coalesced
 	tick              uint32
 }
 
@@ -54,7 +61,6 @@ func NewHost(backend cpu.Backend) *Host {
 		CPU:           backend,
 		Handlers:      make(map[uint32]uint32),
 		Properties:    make(map[uint32]uint32),
-		heapCursor:    GuestHeapBase,
 		MenuSelection: 0,
 	}
 }
@@ -81,9 +87,9 @@ func (h *Host) Dispatch(_ context.Context, runtime *Runtime, call Call) (uint32,
 	case call.Group == 0x48 && call.Ordinal == 0x165 && len(call.Args) == 1:
 		return h.allocate(call.Args[0])
 	case call.Group == 0x48 && call.Ordinal == 0x164:
-		// The handset allocator accepts frees, but the game obtains one arena and
-		// suballocates it for its lifetime. Keeping the mapped arena is equivalent
-		// until reset and avoids invalidating guest pointers still in flight.
+		if len(call.Args) == 1 {
+			h.free(call.Args[0])
+		}
 		return 1, nil
 	case call.Group == 0x40 && call.Ordinal == 0xc0:
 		if err := h.ensureFramebuffer(); err != nil {
@@ -188,7 +194,7 @@ func (h *Host) Presents() uint64 {
 }
 
 func (h *Host) allocate(size uint32) (uint32, error) {
-	if size == 0 {
+	if size == 0 || size > GuestHeapSize {
 		return 0, nil
 	}
 	if !h.heapMapped {
@@ -196,17 +202,46 @@ func (h *Host) allocate(size uint32) (uint32, error) {
 			return 0, fmt.Errorf("map PXO1 work memory: %w", err)
 		}
 		h.heapMapped = true
+		h.heapAllocations = make(map[uint32]uint32)
+		h.heapFree = []heapSpan{{address: GuestHeapBase, size: GuestHeapSize}}
 	}
 	aligned := (size + 7) &^ 7
-	if aligned < size || uint64(h.heapCursor)+uint64(aligned) > uint64(GuestHeapBase)+uint64(GuestHeapSize) {
-		// NULL, as an allocator out of memory answers. Frees are not
-		// honoured here, so a long session does reach this; a host error
-		// ended it where the game's own NULL check could have carried on.
-		return 0, nil
+	for i, span := range h.heapFree {
+		if span.size < aligned {
+			continue
+		}
+		if span.size == aligned {
+			h.heapFree = slices.Delete(h.heapFree, i, i+1)
+		} else {
+			h.heapFree[i] = heapSpan{address: span.address + aligned, size: span.size - aligned}
+		}
+		h.heapAllocations[span.address] = aligned
+		return span.address, nil
 	}
-	address := h.heapCursor
-	h.heapCursor += aligned
-	return address, nil
+	return 0, nil
+}
+
+func (h *Host) free(address uint32) {
+	size, ok := h.heapAllocations[address]
+	if !ok {
+		return
+	}
+	delete(h.heapAllocations, address)
+
+	i, _ := slices.BinarySearchFunc(h.heapFree, address, func(span heapSpan, address uint32) int {
+		return cmp.Compare(span.address, address)
+	})
+	start, end := i, i
+	if i > 0 && h.heapFree[i-1].address+h.heapFree[i-1].size == address {
+		start--
+		address = h.heapFree[start].address
+		size += h.heapFree[start].size
+	}
+	if i < len(h.heapFree) && address+size == h.heapFree[i].address {
+		end++
+		size += h.heapFree[i].size
+	}
+	h.heapFree = slices.Replace(h.heapFree, start, end, heapSpan{address: address, size: size})
 }
 
 func (h *Host) ensureFramebuffer() error {

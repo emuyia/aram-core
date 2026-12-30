@@ -1,9 +1,8 @@
 package application
 
 import (
-	"crypto/sha256"
+	"bytes"
 	"image"
-	"image/draw"
 
 	machinecore "github.com/mirusu400/aram-core/core"
 )
@@ -36,33 +35,22 @@ func (m *gnex32Machine) VideoPresentation() machinecore.VideoPresentation {
 	}
 }
 
-// framePresentationLocked materializes a frame only after a new guest Flush.
-// The snapshot is retained so later partial flushes cannot mutate pixels which
-// a frontend still associates with the previous sequence.
+// The display keeps published pixels immutable. Multiple guest flushes between
+// polls may return to the same pixels in a different buffer.
 func (m *gnex32Machine) framePresentationLocked() (image.Image, uint64) {
 	if m.runtime == nil {
 		return nil, 0
 	}
-	presentCount := m.runtime.PresentCount()
-	frame := m.runtime.Frame()
+	frame, _ := m.runtime.Frame().(*image.RGBA)
 	if frame == nil {
 		return nil, 0
 	}
-	if m.presentation.image != nil && m.presentationCount == presentCount {
-		return m.presentation.image, m.presentation.sequence
+	previous := m.presentation.image
+	if previous == frame || (previous != nil && previous.Bounds() == frame.Bounds() &&
+		bytes.Equal(previous.Pix, frame.Pix)) {
+		return previous, m.presentation.sequence
 	}
-	bounds := frame.Bounds()
-	snapshot := image.NewRGBA(bounds)
-	draw.Draw(snapshot, bounds, frame, bounds.Min, draw.Src)
-	hash := sha256.Sum256(snapshot.Pix)
-	m.presentationCount = presentCount
-	if m.presentation.image != nil && m.presentation.image.Bounds() == bounds &&
-		m.presentation.hash == hash {
-		return m.presentation.image, m.presentation.sequence
-	}
-	sequence := m.presentation.sequence + 1
-	m.presentation = framePresentationCache{
-		image: snapshot, sequence: sequence, hash: hash, hashed: true,
-	}
+	m.presentation.image = frame
+	m.presentation.sequence++
 	return m.presentation.image, m.presentation.sequence
 }

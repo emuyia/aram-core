@@ -167,3 +167,51 @@ func TestHostAnswersNULLWhenWorkMemoryIsSpent(t *testing.T) {
 		t.Fatal("the last 8 bytes were refused after an oversized request")
 	}
 }
+
+func TestHostReusesAndCoalescesFreedWorkMemory(t *testing.T) {
+	backend := interpreter.New()
+	defer backend.Close()
+	host := NewHost(backend)
+	runtime := &Runtime{CPU: backend}
+
+	dispatch := func(ordinal, argument, want uint32) {
+		t.Helper()
+		call := Call{Group: 0x48, Ordinal: ordinal, Args: []uint32{argument}}
+		got, err := host.Dispatch(context.Background(), runtime, call)
+		if err != nil || got != want {
+			t.Fatalf("call %#x(%#x) = (%#x, %v), want (%#x, nil)", ordinal, argument, got, err, want)
+		}
+	}
+	const allocate, free = 0x165, 0x164
+	const mebibyte = 1 << 20
+	for range 2 * GuestHeapSize / mebibyte {
+		dispatch(allocate, mebibyte, GuestHeapBase)
+		dispatch(free, GuestHeapBase, 1)
+	}
+
+	// Fill the arena so subsequent allocations must use a freed span.
+	dispatch(allocate, 5, GuestHeapBase)
+	dispatch(allocate, 9, GuestHeapBase+8)
+	dispatch(allocate, 5, GuestHeapBase+24)
+	dispatch(allocate, GuestHeapSize-32, GuestHeapBase+32)
+	if err := backend.WriteMemory(GuestHeapBase+32, []byte{0x81}); err != nil {
+		t.Fatal(err)
+	}
+	dispatch(free, 0, 1)
+	dispatch(free, GuestHeapBase+1, 1)
+	dispatch(allocate, 8, 0)
+
+	// Nonadjacent frees cannot satisfy a larger request. Freeing the block
+	// between them makes the combined span available at its original address.
+	dispatch(free, GuestHeapBase+24, 1)
+	dispatch(free, GuestHeapBase, 1)
+	dispatch(free, GuestHeapBase, 1)
+	dispatch(allocate, 16, 0)
+	dispatch(free, GuestHeapBase+8, 1)
+	dispatch(allocate, 25, GuestHeapBase)
+	dispatch(allocate, 8, 0)
+	var liveByte [1]byte
+	if err := backend.ReadMemory(GuestHeapBase+32, liveByte[:]); err != nil || liveByte[0] != 0x81 {
+		t.Fatalf("live allocation byte = (%#x, %v), want (0x81, nil)", liveByte[0], err)
+	}
+}

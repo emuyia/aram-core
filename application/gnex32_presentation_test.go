@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"image"
 	"strings"
 	"testing"
 
@@ -11,6 +12,24 @@ import (
 	"github.com/mirusu400/aram-core/gnex32"
 	"github.com/mirusu400/aram-core/loader/gnex"
 )
+
+func TestGNEX32FramebufferDoesNotAliasPresentation(t *testing.T) {
+	machine := newApplicationGNEX32PresentationMachine(t)
+	if err := machine.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first, sequence := machine.FramePresentation()
+	if first == nil || first != machine.runtime.Frame() {
+		t.Fatal("presentation did not share the immutable display frame")
+	}
+	frame := machine.Framebuffer().(*image.RGBA)
+	before := frame.Pix[0]
+	frame.Pix[0] ^= 0xff
+	again, next := machine.FramePresentation()
+	if again != first || sequence != next || again.(*image.RGBA).Pix[0] != before {
+		t.Fatal("editing a framebuffer copy changed the presentation")
+	}
+}
 
 func TestGNEX32VideoPresentationUsesGuestTimeline(t *testing.T) {
 	machine := newApplicationGNEX32PresentationMachine(t)

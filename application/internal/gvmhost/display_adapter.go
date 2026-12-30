@@ -1,6 +1,7 @@
 package gvmhost
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
@@ -81,6 +82,10 @@ type DisplayAdapter struct {
 	text        *shared.Text
 	textOwner   shared.OwnerID
 	textFonts   [4]shared.ServiceID
+
+	presentedFrame   *immutableRGBA
+	presentedIndices []byte
+	presentedPalette [256]color.RGBA
 }
 
 func NewDisplayAdapter(config DisplayConfig) (*DisplayAdapter, error) {
@@ -792,21 +797,32 @@ func (d *DisplayAdapter) mapSprite(sprite indexedSprite) ([]byte, error) {
 func (d *DisplayAdapter) PresentGVMDisplay() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var frame image.Image
-	if d.orientation == DisplayOrientationAlternate {
-		frame = freezeRGBA(renderAlternateOrientation(d.drawing))
-	} else {
-		frame = d.renderDefault()
+
+	var palette [256]color.RGBA
+	if d.orientation == DisplayOrientationDefault {
+		for index := range palette {
+			palette[index] = d.palette.Color(byte(index))
+		}
 	}
-	return d.publisher.PublishGVMFrame(frame)
+	if d.presentedFrame == nil || d.presentedPalette != palette ||
+		!bytes.Equal(d.presentedIndices, d.drawing.pixels) {
+		if d.orientation == DisplayOrientationAlternate {
+			d.presentedFrame = renderAlternateOrientation(d.drawing)
+		} else {
+			d.presentedFrame = d.renderDefault(&palette)
+		}
+		d.presentedIndices = append(d.presentedIndices[:0], d.drawing.pixels...)
+		d.presentedPalette = palette
+	}
+	return d.publisher.PublishGVMFrame(d.presentedFrame)
 }
 
-func (d *DisplayAdapter) renderDefault() image.Image {
+func (d *DisplayAdapter) renderDefault(palette *[256]color.RGBA) *immutableRGBA {
 	pixels := make([]color.RGBA, len(d.drawing.pixels))
 	for i, index := range d.drawing.pixels {
-		pixels[i] = d.palette.Color(index)
+		pixels[i] = palette[index]
 	}
-	return immutableRGBA{bounds: image.Rect(0, 0, d.drawing.width, d.drawing.height), pixels: pixels}
+	return &immutableRGBA{bounds: image.Rect(0, 0, d.drawing.width, d.drawing.height), pixels: pixels}
 }
 
 func (d *DisplayAdapter) surface(which gvm.DisplayBuffer) (*indexedSurface, bool) {
@@ -863,23 +879,25 @@ type immutableRGBA struct {
 	pixels []color.RGBA
 }
 
-func (i immutableRGBA) ColorModel() color.Model { return color.RGBAModel }
-func (i immutableRGBA) Bounds() image.Rectangle { return i.bounds }
-func (i immutableRGBA) At(x, y int) color.Color {
+func (i *immutableRGBA) ColorModel() color.Model { return color.RGBAModel }
+func (i *immutableRGBA) Bounds() image.Rectangle { return i.bounds }
+func (i *immutableRGBA) At(x, y int) color.Color { return i.RGBAAt(x, y) }
+
+func (i *immutableRGBA) RGBAAt(x, y int) color.RGBA {
 	if !image.Pt(x, y).In(i.bounds) {
 		return color.RGBA{}
 	}
 	return i.pixels[(y-i.bounds.Min.Y)*i.bounds.Dx()+x-i.bounds.Min.X]
 }
 
-func freezeRGBA(source *image.RGBA) image.Image {
-	pixels := make([]color.RGBA, source.Bounds().Dx()*source.Bounds().Dy())
-	for y := source.Bounds().Min.Y; y < source.Bounds().Max.Y; y++ {
-		for x := source.Bounds().Min.X; x < source.Bounds().Max.X; x++ {
-			pixels[(y-source.Bounds().Min.Y)*source.Bounds().Dx()+x-source.Bounds().Min.X] = source.RGBAAt(x, y)
-		}
+func (i *immutableRGBA) RGBA64At(x, y int) color.RGBA64 {
+	pixel := i.RGBAAt(x, y)
+	return color.RGBA64{
+		R: uint16(pixel.R) * 0x101,
+		G: uint16(pixel.G) * 0x101,
+		B: uint16(pixel.B) * 0x101,
+		A: uint16(pixel.A) * 0x101,
 	}
-	return immutableRGBA{bounds: source.Bounds(), pixels: pixels}
 }
 
 func fillBytes(values []byte, value byte) {

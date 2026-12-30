@@ -201,6 +201,7 @@ func (d *Display) restoreState(state displayState) error {
 		copy(saved.Pix, state.Saved)
 	}
 	d.working, d.latest, d.saved = working, latest, saved
+	d.shared.Store(false)
 	d.clip, d.gamma = state.Clip, state.Gamma
 	return nil
 }

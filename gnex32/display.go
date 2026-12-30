@@ -1,10 +1,12 @@
 package gnex32
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	"sync/atomic"
 
 	"github.com/mirusu400/aram-core/internal/linewalk"
 	"github.com/mirusu400/aram-core/loader/gnex"
@@ -16,6 +18,7 @@ import (
 type Display struct {
 	working *image.RGBA
 	latest  *image.RGBA
+	shared  atomic.Bool // concurrent Frame readers can pin the same LCD
 	saved   *image.RGBA
 	clip    image.Rectangle
 	gamma   uint8
@@ -346,28 +349,64 @@ func monoColor(value byte) color.RGBA {
 }
 
 func (d *Display) Flush() image.Image {
-	d.latest = image.NewRGBA(d.working.Bounds())
-	copy(d.latest.Pix, d.working.Pix)
-	return d.latest
+	d.flush(d.working.Bounds())
+	return d.Frame()
 }
 
 // FlushPartial publishes an inclusive LCD rectangle while preserving the
 // previously presented pixels outside it. A first partial flush starts from a
 // cleared physical LCD.
 func (d *Display) FlushPartial(x1, y1, x2, y2 int32) image.Image {
-	if d.latest == nil {
-		d.latest = image.NewRGBA(d.working.Bounds())
+	d.flushPartial(x1, y1, x2, y2)
+	return d.Frame()
+}
+
+func (d *Display) flushPartial(x1, y1, x2, y2 int32) {
+	rect := image.Rectangle{Min: image.Pt(int(x1), int(y1)), Max: image.Pt(int(x2)+1, int(y2)+1)}
+	d.flush(rect.Intersect(d.working.Bounds()))
+}
+
+// Guest flushes can accumulate in place until Frame exposes the LCD. A changed
+// partial flush then needs the previous pixels outside its rectangle as well.
+func (d *Display) flush(rect image.Rectangle) {
+	bounds := d.working.Bounds()
+	shared := d.shared.Load()
+	if shared && d.matchesLCD(rect) {
+		return
 	}
-	if x2 < x1 || y2 < y1 {
-		return d.latest
+	if d.latest == nil || shared {
+		next := image.NewRGBA(bounds)
+		if d.latest != nil && rect != bounds {
+			copy(next.Pix, d.latest.Pix)
+		}
+		d.latest = next
+		d.shared.Store(false)
 	}
-	rect := image.Rect(int(x1), int(y1), int(x2)+1, int(y2)+1).Intersect(d.working.Bounds())
-	draw.Draw(d.latest, rect, d.working, rect.Min, draw.Src)
-	return d.latest
+	if rect == bounds {
+		copy(d.latest.Pix, d.working.Pix)
+	} else {
+		draw.Draw(d.latest, rect, d.working, rect.Min, draw.Src)
+	}
+}
+
+func (d *Display) matchesLCD(rect image.Rectangle) bool {
+	if rect == d.working.Bounds() {
+		return bytes.Equal(d.latest.Pix, d.working.Pix)
+	}
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		start := d.working.PixOffset(rect.Min.X, y)
+		end := start + rect.Dx()*4
+		if !bytes.Equal(d.latest.Pix[start:end], d.working.Pix[start:end]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *Display) SaveLCD() {
-	d.saved = image.NewRGBA(d.working.Bounds())
+	if d.saved == nil {
+		d.saved = image.NewRGBA(d.working.Bounds())
+	}
 	copy(d.saved.Pix, d.working.Pix)
 }
 
@@ -377,9 +416,11 @@ func (d *Display) RestoreLCD() {
 	}
 }
 
+// Frame returns a read-only snapshot, stable across full and partial flushes.
 func (d *Display) Frame() image.Image {
 	if d.latest == nil {
 		return nil
 	}
+	d.shared.Store(true)
 	return d.latest
 }

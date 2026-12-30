@@ -8,12 +8,16 @@ import (
 // renderAlternateOrientation converts the instruction-defined nonzero-orientation
 // GVM display path. It intentionally does not stand in for the unresolved default
 // orientation component ramps.
-func renderAlternateOrientation(surface indexedSurface) *image.RGBA {
-	frame := image.NewRGBA(image.Rect(0, 0, surface.height, surface.width))
-	for y := 0; y < surface.height; y++ {
-		for x := 0; x < surface.width; x++ {
-			pixel := surface.pixels[y*surface.width+x]
-			frame.SetRGBA(y, surface.width-1-x, alternateOrientationColor(pixel))
+func renderAlternateOrientation(surface indexedSurface) *immutableRGBA {
+	frame := &immutableRGBA{
+		bounds: image.Rect(0, 0, surface.height, surface.width),
+		pixels: make([]color.RGBA, len(surface.pixels)),
+	}
+	for y := 0; y < surface.width; y++ {
+		sourceX := surface.width - 1 - y
+		for x := 0; x < surface.height; x++ {
+			pixel := surface.pixels[x*surface.width+sourceX]
+			frame.pixels[y*surface.height+x] = alternateOrientationColor(pixel)
 		}
 	}
 	return frame

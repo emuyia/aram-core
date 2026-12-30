@@ -121,6 +121,7 @@ type graphicsState struct {
 	width   int
 	height  int
 	surface shared.ServiceID
+	image   uint32 // originating Image, when backed by an offscreen surface
 	font    shared.ServiceID
 	color   uint32
 	stroke  int32

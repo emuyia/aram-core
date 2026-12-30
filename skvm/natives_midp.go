@@ -293,6 +293,7 @@ func (vm *VM) installGraphicsNatives() {
 				width:   state.width,
 				height:  state.height,
 				surface: state.surface,
+				image:   receiver,
 				font:    vm.defaultFont,
 				color:   0xff000000,
 			}
