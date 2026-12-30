@@ -286,6 +286,8 @@ type Runtime struct {
 	// descriptor takes the standard field order: width, height, bytes per
 	// line, bits per pixel, pixel ID.
 	IndirectMemoryIDs bool
+	// TransparentImagePixel, if set, replaces fully transparent image pixels.
+	TransparentImagePixel uint16
 
 	// DisplayInfoReturnsCount selects LGT Raptor's MC_grpGetDisplayInfo
 	// return value. The Samsung WIPI-C runtime answers M_E_SUCCESS (0) after

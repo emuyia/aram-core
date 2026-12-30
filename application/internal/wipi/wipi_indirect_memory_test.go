@@ -2,7 +2,12 @@ package wipi
 
 import (
 	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"testing"
+
+	"github.com/mirusu400/aram-core/application/internal/guest"
 )
 
 // Under the indirect convention a memory ID is the address of a cell holding
@@ -57,5 +62,36 @@ func TestIndirectMemoryIDs(t *testing.T) {
 	check(t, err)
 	if pixels != framebuffer.Pixels {
 		t.Fatalf("pixel ID resolves to %#x, want %#x", pixels, framebuffer.Pixels)
+	}
+}
+
+func TestCreateImageMarksTransparentPixels(t *testing.T) {
+	runtime := newPublicRuntime(t)
+	runtime.IndirectMemoryIDs = true
+	runtime.TransparentImagePixel = 0xfff7
+	runtime.framebufferBits = 16
+
+	source := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	source.SetNRGBA(0, 0, color.NRGBA{R: 0xff, A: 0xff})
+	source.SetNRGBA(1, 0, color.NRGBA{R: 0xff, B: 0xff})
+	var encoded bytes.Buffer
+	check(t, png.Encode(&encoded, source))
+	length := uint32(encoded.Len())
+
+	output := dispatchPublicAPI(t, runtime, "MC_knlCalloc", 4).Low
+	id := dispatchPublicAPI(t, runtime, "MC_knlCalloc", length).Low
+	pointer, err := runtime.ReadU32(id)
+	check(t, err)
+	check(t, runtime.CPU.WriteMemory(pointer, encoded.Bytes()))
+	if got := dispatchPublicAPI(t, runtime, "MC_grpCreateImage", output, id, 0, length).Low; got != uint32(guest.WIPIImageDone) {
+		t.Fatalf("MC_grpCreateImage = %d", int32(got))
+	}
+	handle, err := runtime.ReadU32(output)
+	check(t, err)
+	framebuffer := runtime.Framebuffers[dispatchPublicAPI(t, runtime, "MC_grpGetImageFrameBuffer", handle).Low]
+	pixels, err := runtime.ReadU32(framebuffer.Pixels)
+	check(t, err)
+	if pixels != 0xfff7f800 {
+		t.Fatalf("pixels = %#08x, want red and the transparent pixel", pixels)
 	}
 }

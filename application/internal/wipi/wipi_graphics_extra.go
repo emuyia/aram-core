@@ -389,6 +389,9 @@ func (r *Runtime) paintServiceImageFrame(
 				uint32(pixels[offset+1]),
 				uint32(pixels[offset+2]),
 			)
+			if r.TransparentImagePixel != 0 && pixels[offset+3] == 0 {
+				pixel = uint32(r.TransparentImagePixel)
+			}
 			if err := r.writeFramebufferPixel(framebuffer, x, y, pixel); err != nil {
 				return err
 			}

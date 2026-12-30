@@ -24,6 +24,10 @@ const (
 	// the WIPI system page, the trampolines, the shared heap and the stack.
 	cletTextBase = uint32(0x30000000)
 
+	// White Day skips this RGB565 value when it draws an image itself. Its
+	// images do not hold it, so the phone puts it in their transparent pixels.
+	cletTransparentPixel = 0xfff7
+
 	// Standard WIPI Clet event types delivered to handleCletEvent.
 	cletKeyPressEvent   = uint32(2)
 	cletKeyReleaseEvent = uint32(3)
@@ -98,6 +102,7 @@ func (m *Machine) loadDAF(ctx context.Context, source machinecore.Source, pkg da
 	m.wipi = publicRuntime
 	publicRuntime.IndirectMemoryIDs = true
 	publicRuntime.ScreenPixelGuardRows = cletScreenGuardRows
+	publicRuntime.TransparentImagePixel = cletTransparentPixel
 	publicRuntime.OfflineCarrierAuth = m.offlineCarrierAuth
 	publicRuntime.CarrierExchange = m.carrierExchange
 	publicRuntime.InvokeSync = func(
