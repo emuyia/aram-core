@@ -345,7 +345,7 @@ func decodeRelocations(stream, section []byte, textSize, dataSpan uint32) ([]Rel
 
 // parseResources reads the resource pack: a count at 0x18, that many
 // (offset, size) pairs from 0x1c, the NUL-terminated names in the same order,
-// and then the file bodies the offsets index.
+// padding to a word boundary, and then the file bodies the offsets index.
 func parseResources(pack []byte) ([]Resource, error) {
 	if len(pack) == 0 {
 		return nil, nil
@@ -366,6 +366,10 @@ func parseResources(pack []byte) ([]Resource, error) {
 		}
 		names[index] = string(pack[cursor : cursor+end])
 		cursor += end + 1
+	}
+	cursor = (cursor + 3) &^ 3
+	if cursor > len(pack) {
+		return nil, errors.New("resource names exceed the pack")
 	}
 	bodies := pack[cursor:]
 	result := make([]Resource, 0, count)

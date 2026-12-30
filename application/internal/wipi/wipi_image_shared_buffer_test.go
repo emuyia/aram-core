@@ -46,6 +46,40 @@ func TestCreateImageKeepsPartiallyDecodedSourceForLaterImages(t *testing.T) {
 	}
 }
 
+func TestCreateImageAcceptsIndirectMemoryID(t *testing.T) {
+	var encoded bytes.Buffer
+	check(t, png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 2, 1))))
+	runtime := newPublicRuntime(t)
+	runtime.IndirectMemoryIDs = true
+	source := dispatchPublicAPI(t, runtime, "MC_knlCalloc", uint32(encoded.Len())).Low
+	pointer, err := runtime.ReadU32(source)
+	check(t, err)
+	check(t, runtime.CPU.WriteMemory(pointer, encoded.Bytes()))
+	output, err := runtime.Heap.Allocate(4, true)
+	check(t, err)
+	status := dispatchPublicAPI(
+		t,
+		runtime,
+		"MC_grpCreateImage",
+		output,
+		source,
+		0,
+		uint32(encoded.Len()),
+	)
+	if status.Low != uint32(guest.WIPIImageDone) {
+		t.Fatalf("create image returned %d", int32(status.Low))
+	}
+	handle, err := runtime.ReadU32(output)
+	check(t, err)
+	if framebuffer := dispatchPublicAPI(t, runtime, "MC_grpGetImageFrameBuffer", handle).Low; framebuffer == 0 {
+		t.Fatal("indirect image has no framebuffer")
+	}
+	if _, live := runtime.Heap.Allocations[source]; live {
+		t.Fatal("whole image source was not transferred and released")
+	}
+	dispatchPublicAPI(t, runtime, "MC_grpDestroyImage", handle)
+}
+
 func TestCreateStillImageUsesRequestedCAllocationSize(t *testing.T) {
 	var pngData bytes.Buffer
 	check(t, png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 2, 1))))

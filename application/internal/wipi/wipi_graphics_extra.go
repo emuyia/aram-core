@@ -29,6 +29,28 @@ type wipiImageDescriptor struct {
 	loopCount   int32
 }
 
+// imageSource resolves the two WIPI memory conventions used by graphics APIs.
+// Most runtimes pass a raw heap address. SKT Clets pass a memory ID whose first
+// word points past the ID header to the actual bytes.
+func (r *Runtime) imageSource(bufferID uint32) (address, size uint32, ok bool, err error) {
+	extent, ok := r.Heap.Allocations[bufferID]
+	if !ok {
+		return 0, 0, false, nil
+	}
+	if !r.IndirectMemoryIDs {
+		return bufferID, extent, true, nil
+	}
+	address, err = r.ReadU32(bufferID)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	end := uint64(bufferID) + uint64(extent)
+	if address < bufferID || uint64(address) > end {
+		return 0, 0, false, nil
+	}
+	return address, extent - (address - bufferID), true, nil
+}
+
 func (r *Runtime) readImage(handle uint32) (wipiImageDescriptor, bool, error) {
 	if handle == 0 || r.Heap.Allocations[handle] < wipiImageDescriptorSize {
 		return wipiImageDescriptor{}, false, nil
@@ -63,7 +85,10 @@ func (r *Runtime) readImage(handle uint32) (wipiImageDescriptor, bool, error) {
 		return wipiImageDescriptor{}, false, nil
 	}
 	if descriptor.bufferID != 0 {
-		size, ok := r.Heap.Allocations[descriptor.bufferID]
+		_, size, ok, err := r.imageSource(descriptor.bufferID)
+		if err != nil {
+			return wipiImageDescriptor{}, false, err
+		}
 		end := uint64(descriptor.offset) + uint64(descriptor.length)
 		if !ok || descriptor.length == 0 || end > uint64(size) {
 			return wipiImageDescriptor{}, false, nil
@@ -141,13 +166,16 @@ func (r *Runtime) createImage(
 	if err := r.WriteU32(output, 0); err != nil {
 		return guest.WIPIInvalid, err
 	}
-	size, allocated := r.Heap.Allocations[bufferID]
+	address, size, allocated, err := r.imageSource(bufferID)
+	if err != nil {
+		return guest.WIPIBadFormat, err
+	}
 	if !allocated || offset < 0 || length <= 0 ||
 		uint64(uint32(offset))+uint64(uint32(length)) > uint64(size) {
 		return guest.WIPIBadFormat, nil
 	}
 	data := make([]byte, int(length))
-	if err := r.CPU.ReadMemory(bufferID+uint32(offset), data); err != nil {
+	if err := r.CPU.ReadMemory(address+uint32(offset), data); err != nil {
 		return guest.WIPIBadFormat, err
 	}
 	assetID, err := r.Services.Assets.Decode(
@@ -218,6 +246,14 @@ func (r *Runtime) createImage(
 		// Raw heap blocks and older saves only have their aligned extent.
 		whole := size-uint32(length) < 8
 		if requested, ok := r.Heap.Root().CRequestSizes[bufferID]; ok {
+			if r.IndirectMemoryIDs {
+				header := address - bufferID
+				if requested < header {
+					requested = 0
+				} else {
+					requested -= header
+				}
+			}
 			whole = requested == uint32(length)
 		}
 		if whole {

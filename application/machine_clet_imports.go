@@ -49,6 +49,9 @@ var cletMediaSlots = map[uint32]string{
 	0x4c: "MC_mdaGetVolume",
 	0x50: "MC_mdaSetVolume",
 	0x54: "MC_mdaVibrator",
+	// SKT's table places the system-source mute setter after three more
+	// provider slots. White Day calls it as (source=3, muted=true).
+	0x60: "MC_mdaSetMuteState",
 }
 
 // cletImportFamilies maps a root index to the public WIPI-C package served
@@ -142,6 +145,25 @@ func (c *cletRuntime) dispatchUnboundTrap(runtime *wipirt.Runtime, trap uint32) 
 		// returns zero on success. No property is provided, so the title
 		// keeps its own default instead of parsing an unwritten buffer.
 		result.Low = guest.WIPIReturnCode(guest.WIPIInvalid)
+	case pkg == cletGraphicsPackage && slot == 0xd0:
+		// SKT's extended graphics table exposes the screen framebuffer through
+		// an output parameter rather than the public function's return value.
+		// White Day immediately follows this handle through the descriptor to
+		// cache its pixel pointer, so leaving the output untouched becomes a
+		// null dereference during startClet.
+		handle, err := runtime.EnsureScreenFramebuffer()
+		if err != nil {
+			return true, fmt.Errorf("%s: %w", name, err)
+		}
+		if args[1] == 0 {
+			result.Low = guest.WIPIReturnCode(guest.WIPIInvalid)
+			break
+		}
+		if err := runtime.WriteU32(args[1], handle); err != nil {
+			return true, fmt.Errorf("%s: %w", name, err)
+		}
+		runtime.Observed[name]++
+		return true, runtime.ReturnFromTrap(result)
 	}
 	runtime.Unimplemented[name]++
 	runtime.Stats.UnimplementedCalls++

@@ -27,6 +27,11 @@ const (
 	// Standard WIPI Clet event types delivered to handleCletEvent.
 	cletKeyPressEvent   = uint32(2)
 	cletKeyReleaseEvent = uint32(3)
+
+	// Native SKT renderers clip sprites after deriving a source pointer and can
+	// address the row immediately before or after the visible screen. Keep one
+	// row mapped on each side while preserving the guest-visible dimensions.
+	cletScreenGuardRows = 1
 )
 
 // cletRuntime drives a native WIPI-C Clet: an image with no main loop of its
@@ -92,6 +97,7 @@ func (m *Machine) loadDAF(ctx context.Context, source machinecore.Source, pkg da
 	}
 	m.wipi = publicRuntime
 	publicRuntime.IndirectMemoryIDs = true
+	publicRuntime.ScreenPixelGuardRows = cletScreenGuardRows
 	publicRuntime.OfflineCarrierAuth = m.offlineCarrierAuth
 	publicRuntime.CarrierExchange = m.carrierExchange
 	publicRuntime.InvokeSync = func(

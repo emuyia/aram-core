@@ -172,6 +172,15 @@ func TestCletStartsDrawsAndRunsItsTimer(t *testing.T) {
 	if red.R < 0xf0 || red.G != 0 || red.B != 0 {
 		t.Fatalf("presented pixel = %+v, want the red the Clet wrote", red)
 	}
+	screen := machine.wipi.Framebuffers[machine.wipi.ScreenHandle]
+	rowBytes := uint32(screen.Width * screen.BitsPerPixel / 8)
+	guardStart := screen.Pixels - rowBytes*cletScreenGuardRows
+	if machine.wipi.ScreenPixelGuardRows != cletScreenGuardRows ||
+		machine.wipi.Heap.Allocations[guardStart] == 0 {
+		t.Fatalf("screen guard: rows=%d pixels=%#x allocations=%v",
+			machine.wipi.ScreenPixelGuardRows, screen.Pixels,
+			machine.wipi.Heap.Allocations)
+	}
 
 	if got := cletWord(t, machine, 0x10); got != 0 {
 		t.Fatalf("timer fired before its timeout: parameter %d", got)
@@ -182,6 +191,31 @@ func TestCletStartsDrawsAndRunsItsTimer(t *testing.T) {
 	}
 	if names := machine.WIPIUnimplementedAPIs(); len(names) != 0 {
 		t.Fatalf("unimplemented calls: %v", names)
+	}
+}
+
+func TestCletPrivateImportBindings(t *testing.T) {
+	machine := newSyntheticClet(t)
+	var encoded [4]byte
+	mediaSlot := cletImportTableBase +
+		uint32(cletMediaPackage*cletImportSlots*4) + 0x60
+	check(t, machine.cpu.ReadMemory(mediaSlot, encoded[:]))
+	if got, want := binary.LittleEndian.Uint32(encoded[:]),
+		machine.wipi.Layout.StubByName["MC_mdaSetMuteState"]; got != want {
+		t.Fatalf("media +0x60 = %#x, want mute setter %#x", got, want)
+	}
+
+	output := machine.clet.dataBase + 0x30
+	check(t, machine.cpu.WriteRegister(cpu.RegisterR0, 0))
+	check(t, machine.cpu.WriteRegister(cpu.RegisterR1, output))
+	trap := cletFirstUnboundStub() +
+		uint32((cletGraphicsPackage*cletImportSlots+0xd0/4)*4)
+	handled, err := machine.clet.dispatchUnboundTrap(machine.wipi, trap)
+	check(t, err)
+	if handle := cletWord(t, machine, 0x30); !handled || handle == 0 ||
+		handle != machine.wipi.ScreenHandle {
+		t.Fatalf("extended screen import: handled=%t handle=%#x screen=%#x",
+			handled, handle, machine.wipi.ScreenHandle)
 	}
 }
 

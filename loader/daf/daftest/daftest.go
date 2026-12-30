@@ -129,6 +129,9 @@ func encodeResources(resources []daf.Resource) []byte {
 		result = append(result, resource.Name...)
 		result = append(result, 0)
 	}
+	for len(result)&3 != 0 {
+		result = append(result, 0)
+	}
 	for _, resource := range resources {
 		result = append(result, resource.Data...)
 	}
