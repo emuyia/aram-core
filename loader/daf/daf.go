@@ -12,6 +12,7 @@ package daf
 import (
 	"archive/zip"
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -28,6 +29,9 @@ const (
 	OuterHeaderSize = 0x20
 	// HeaderSize is the fixed image header that follows the outer header.
 	HeaderSize = 0x50
+	// CompressedHeaderSize is the extended header used by images whose text
+	// section is stored as a zlib stream.
+	CompressedHeaderSize = 0x6c
 	// LinkedDataBase is the address the data section is linked at. Text is
 	// linked at zero.
 	LinkedDataBase = uint32(0x01001000)
@@ -43,6 +47,9 @@ const (
 
 // Magic is the image header tag.
 var Magic = []byte("gwZH")
+
+// CompressedMagic is the image header tag for the compressed-text variant.
+var CompressedMagic = []byte("cyXN")
 
 var ErrNotPackage = errors.New("not an SKT native WIPI-C package")
 
@@ -161,17 +168,35 @@ func Parse(data []byte) (Image, error) {
 	if binary.LittleEndian.Uint32(data) != OuterHeaderSize {
 		return fail("unexpected outer header size")
 	}
-	header := data[OuterHeaderSize : OuterHeaderSize+HeaderSize]
-	if !bytes.Equal(header[:4], Magic) {
+	header := data[OuterHeaderSize:]
+	compressed := bytes.Equal(header[:4], CompressedMagic)
+	if !compressed && !bytes.Equal(header[:4], Magic) {
 		return fail("magic mismatch")
 	}
 	word := func(offset int) uint32 { return binary.LittleEndian.Uint32(header[offset:]) }
-	if word(8) != HeaderSize {
+	headerSize := HeaderSize
+	if compressed {
+		headerSize = CompressedHeaderSize
+	}
+	if word(8) != uint32(headerSize) {
 		return fail("unexpected image header size")
 	}
+	if len(data) < OuterHeaderSize+headerSize {
+		return fail("truncated header")
+	}
+	header = header[:headerSize]
 	textSize, dataSize, bssSize := word(0x1c), word(0x20), word(0x24)
 	relocationSize, resourceSize := word(0x28), word(0x30)
-	total := uint64(OuterHeaderSize+HeaderSize) + uint64(textSize) + uint64(dataSize) +
+	storedTextSize := textSize
+	if compressed {
+		storedTextSize = word(0x50)
+		for offset := 0x20; offset <= 0x34; offset += 4 {
+			if word(offset) != word(offset+0x34) {
+				return fail("compressed section table mismatch")
+			}
+		}
+	}
+	total := uint64(OuterHeaderSize+headerSize) + uint64(storedTextSize) + uint64(dataSize) +
 		uint64(relocationSize) + uint64(resourceSize)
 	if total != uint64(len(data)) {
 		return fail("section sizes do not add up to the file size")
@@ -179,14 +204,36 @@ func Parse(data []byte) (Image, error) {
 	if textSize == 0 || textSize&3 != 0 || dataSize < 4 || dataSize&3 != 0 {
 		return fail("text or data section has an invalid size")
 	}
+	if textSize > MaxMemberSize {
+		return fail("text section exceeds the supported size")
+	}
 	if uint64(dataSize)+uint64(bssSize) > 64<<20 {
 		return fail("data section exceeds the supported size")
 	}
-	offset := OuterHeaderSize + HeaderSize
+	offset := OuterHeaderSize + headerSize
 	image := Image{BSSSize: bssSize}
 	copy(image.ID[:], data[8:24])
-	image.Text = bytes.Clone(data[offset : offset+int(textSize)])
-	offset += int(textSize)
+	storedText := data[offset : offset+int(storedTextSize)]
+	if compressed {
+		reader, err := zlib.NewReader(bytes.NewReader(storedText))
+		if err != nil {
+			return fail("compressed text: " + err.Error())
+		}
+		image.Text, err = io.ReadAll(io.LimitReader(reader, int64(textSize)+1))
+		closeErr := reader.Close()
+		if err != nil {
+			return fail("compressed text: " + err.Error())
+		}
+		if closeErr != nil {
+			return fail("compressed text: " + closeErr.Error())
+		}
+		if len(image.Text) != int(textSize) {
+			return fail("compressed text size mismatch")
+		}
+	} else {
+		image.Text = bytes.Clone(storedText)
+	}
+	offset += int(storedTextSize)
 	image.Data = bytes.Clone(data[offset : offset+int(dataSize)])
 	offset += int(dataSize)
 	relocations := data[offset : offset+int(relocationSize)]

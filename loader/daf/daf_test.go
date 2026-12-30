@@ -3,6 +3,7 @@ package daf_test
 import (
 	"archive/zip"
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"testing"
@@ -64,6 +65,35 @@ func archive(t *testing.T, files map[string][]byte) []byte {
 	return buffer.Bytes()
 }
 
+func compressText(t *testing.T, image []byte) []byte {
+	t.Helper()
+	header := image[daf.OuterHeaderSize : daf.OuterHeaderSize+daf.HeaderSize]
+	word := func(offset int) uint32 { return binary.LittleEndian.Uint32(header[offset:]) }
+	textSize := word(0x1c)
+	textStart := daf.OuterHeaderSize + daf.HeaderSize
+	textEnd := textStart + int(textSize)
+	var compressed bytes.Buffer
+	writer := zlib.NewWriter(&compressed)
+	if _, err := writer.Write(image[textStart:textEnd]); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	extended := make([]byte, daf.CompressedHeaderSize)
+	copy(extended, header)
+	copy(extended, daf.CompressedMagic)
+	binary.LittleEndian.PutUint32(extended[8:], daf.CompressedHeaderSize)
+	binary.LittleEndian.PutUint32(extended[0x50:], uint32(compressed.Len()))
+	for offset := 0x20; offset <= 0x34; offset += 4 {
+		binary.LittleEndian.PutUint32(extended[offset+0x34:], word(offset))
+	}
+	result := append(bytes.Clone(image[:daf.OuterHeaderSize]), extended...)
+	result = append(result, compressed.Bytes()...)
+	return append(result, image[textEnd:]...)
+}
+
 // The executable names its sections, its six lifecycle entries, every word
 // that holds a text or data address, and a pack of named resources.
 func TestParseReadsSectionsRelocationsAndResources(t *testing.T) {
@@ -94,6 +124,21 @@ func TestParseReadsSectionsRelocationsAndResources(t *testing.T) {
 		string(image.Resources[0].Data) != "one" || image.Resources[1].Name != "second.bin" ||
 		!bytes.Equal(image.Resources[1].Data, []byte{1, 2, 3, 4, 5}) {
 		t.Fatalf("resources = %+v", image.Resources)
+	}
+}
+
+func TestParseReadsCompressedTextVariant(t *testing.T) {
+	spec := syntheticSpec()
+	image, err := daf.Parse(compressText(t, daftest.Build(spec)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(image.Text, spec.Text) || !bytes.Equal(image.Data, spec.Data) ||
+		image.BSSSize != spec.BSSSize || image.Entries != spec.Entries ||
+		len(image.TextRelocations) != len(spec.TextRelocations) ||
+		len(image.DataRelocations) != len(spec.DataRelocations) ||
+		len(image.Resources) != len(spec.Resources) {
+		t.Fatalf("compressed image was not reconstructed: %+v", image)
 	}
 }
 
@@ -149,6 +194,33 @@ func TestParseRejectsMalformedImages(t *testing.T) {
 		"import marker":       mutate(func(b []byte) []byte { b[daf.OuterHeaderSize+daf.HeaderSize+0x21000] ^= 1; return b }),
 		"entry outside text":  mutate(func(b []byte) []byte { binary.LittleEndian.PutUint32(b[daf.OuterHeaderSize+0x38:], 0x21000); return b }),
 		"address not in data": daftest.Build(wrongTarget),
+	} {
+		_, err := daf.Parse(input)
+		var formatErr *daf.FormatError
+		if !errors.As(err, &formatErr) {
+			t.Errorf("%s: error = %v, want a format error", name, err)
+		}
+	}
+}
+
+func TestParseRejectsMalformedCompressedImages(t *testing.T) {
+	valid := compressText(t, daftest.Build(syntheticSpec()))
+	mutate := func(change func([]byte)) []byte {
+		result := bytes.Clone(valid)
+		change(result)
+		return result
+	}
+	for name, input := range map[string][]byte{
+		"truncated header": valid[:daf.OuterHeaderSize+daf.HeaderSize],
+		"section table": mutate(func(b []byte) {
+			b[daf.OuterHeaderSize+0x54] ^= 1
+		}),
+		"zlib stream": mutate(func(b []byte) {
+			b[daf.OuterHeaderSize+daf.CompressedHeaderSize] ^= 1
+		}),
+		"inflated size": mutate(func(b []byte) {
+			binary.LittleEndian.PutUint32(b[daf.OuterHeaderSize+0x1c:], uint32(len(syntheticSpec().Text)+4))
+		}),
 	} {
 		_, err := daf.Parse(input)
 		var formatErr *daf.FormatError
