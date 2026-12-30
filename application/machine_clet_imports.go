@@ -25,6 +25,10 @@ const (
 	// recovered public one: slots are inserted after MC_mdaClipGetType and
 	// after MC_mdaClipPutData, so every later selector sits further down.
 	cletMediaPackage = 7
+
+	// cletSetTimerSlot is MC_knlSetTimer. SKT passes its 64-bit timeout in
+	// r1:r2, where the shared runtime expects r2:r3.
+	cletSetTimerSlot = 0x68
 )
 
 // cletMediaSlots binds the media slots whose selector is established: the
@@ -95,6 +99,9 @@ func (c *cletRuntime) installImports(backend cpu.Backend, runtime *wipirt.Runtim
 			if pkg == cletMediaPackage {
 				name = cletMediaSlots[uint32(slot*4)]
 			}
+			if pkg == cletKernelPackage && slot*4 == cletSetTimerSlot {
+				name = ""
+			}
 			if bound, ok := runtime.Layout.StubByName[name]; ok {
 				stub = bound
 			}
@@ -128,15 +135,17 @@ func (c *cletRuntime) dispatchUnboundTrap(runtime *wipirt.Runtime, trap uint32) 
 		args[register] = value
 	}
 	name := fmt.Sprintf("SKT.package%d+0x%02x", pkg, slot)
+	if pkg == cletKernelPackage && slot == cletSetTimerSlot {
+		name = "MC_knlSetTimer"
+	}
 	runtime.Stats.APICalls++
 	runtime.Stats.LastAPI = name
 	runtime.Observed[name]++
 	result := guest.WIPIReturn{}
 	switch {
-	case pkg == cletKernelPackage && slot == 0xb4:
-		// A timer arm that passes MC_knlSetTimer's 64-bit timeout in r1:r2
-		// and its parameter in r3. A title calls it right after
-		// MC_knlDefTimer on the same timer.
+	case pkg == cletKernelPackage && (slot == cletSetTimerSlot || slot == 0xb4):
+		// 0xb4 is a second timer arm with the same arguments. A title calls it
+		// right after MC_knlDefTimer on the same timer.
 		armed, err := runtime.SetTimer(args[0], uint64(args[1])|uint64(args[2])<<32, args[3], true)
 		if err != nil {
 			return true, fmt.Errorf("%s: %w", name, err)

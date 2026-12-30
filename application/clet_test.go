@@ -395,6 +395,28 @@ func callClet(t *testing.T, m *Machine, pkg, slot uint32, args ...uint32) uint32
 	return value
 }
 
+func TestCletSetTimerReadsTimeoutFromR1(t *testing.T) {
+	m := newSyntheticClet(t)
+	check(t, m.Start(t.Context()))
+	const timerCallback = cletTextBase + 0xc0
+	timer := m.clet.dataBase + 0x40
+	callClet(t, m, cletKernelPackage, 0x64, timer, timerCallback)
+	if status := callClet(t, m, cletKernelPackage, cletSetTimerSlot, timer, 200, 0, 9); status != 0 {
+		t.Fatalf("MC_knlSetTimer = %d", int32(status))
+	}
+	stepClet(t, m, int(150*time.Millisecond/guest.WIPIFrameDuration))
+	if got := cletWord(t, m, 0x10); got != 7 {
+		t.Fatalf("parameter before the timeout = %d, want the first timer's 7", got)
+	}
+	stepClet(t, m, int(100*time.Millisecond/guest.WIPIFrameDuration))
+	if got := cletWord(t, m, 0x10); got != 9 {
+		t.Fatalf("parameter after the timeout = %d, want 9", got)
+	}
+	if names := m.WIPIUnimplementedAPIs(); len(names) != 0 {
+		t.Fatalf("unimplemented calls: %v", names)
+	}
+}
+
 func TestCletLoadsStateSavedAfterUnknownCall(t *testing.T) {
 	m := newSyntheticClet(t)
 	check(t, m.Start(t.Context()))
