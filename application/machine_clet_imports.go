@@ -128,6 +128,9 @@ func (c *cletRuntime) dispatchUnboundTrap(runtime *wipirt.Runtime, trap uint32) 
 		args[register] = value
 	}
 	name := fmt.Sprintf("SKT.package%d+0x%02x", pkg, slot)
+	runtime.Stats.APICalls++
+	runtime.Stats.LastAPI = name
+	runtime.Observed[name]++
 	result := guest.WIPIReturn{}
 	switch {
 	case pkg == cletKernelPackage && slot == 0xb4:
@@ -138,7 +141,7 @@ func (c *cletRuntime) dispatchUnboundTrap(runtime *wipirt.Runtime, trap uint32) 
 		if err != nil {
 			return true, fmt.Errorf("%s: %w", name, err)
 		}
-		runtime.Observed[name]++
+		runtime.Stats.ImplementedCalls++
 		return true, runtime.ReturnFromTrap(armed)
 	case pkg == cletGraphicsPackage && slot == 0xb4:
 		// Reads a named display property ("HEIGHT") into a caller buffer and
@@ -162,7 +165,7 @@ func (c *cletRuntime) dispatchUnboundTrap(runtime *wipirt.Runtime, trap uint32) 
 		if err := runtime.WriteU32(args[1], handle); err != nil {
 			return true, fmt.Errorf("%s: %w", name, err)
 		}
-		runtime.Observed[name]++
+		runtime.Stats.ImplementedCalls++
 		return true, runtime.ReturnFromTrap(result)
 	}
 	runtime.Unimplemented[name]++

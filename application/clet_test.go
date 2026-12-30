@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mirusu400/aram-core/application/internal/guest"
+	wipirt "github.com/mirusu400/aram-core/application/internal/wipi"
 	machinecore "github.com/mirusu400/aram-core/core"
 	"github.com/mirusu400/aram-core/cpu"
 	"github.com/mirusu400/aram-core/debugkit"
@@ -380,5 +381,33 @@ func TestCletInterruptedCallbackCannotHideFailedRestore(t *testing.T) {
 	}
 	if err := m.SaveState(io.Discard); err == nil {
 		t.Fatal("saved a faulted guest")
+	}
+}
+
+func callClet(t *testing.T, m *Machine, pkg, slot uint32, args ...uint32) uint32 {
+	t.Helper()
+	var word [4]byte
+	check(t, m.cpu.ReadMemory(cletImportTableBase+pkg*cletImportSlots*4+slot, word[:]))
+	callback := wipirt.GuestCallback{Procedure: binary.LittleEndian.Uint32(word[:])}
+	copy(callback.Args[:], args)
+	_, value, err := m.invokeWIPICallback(t.Context(), callback)
+	check(t, err)
+	return value
+}
+
+func TestCletLoadsStateSavedAfterUnknownCall(t *testing.T) {
+	m := newSyntheticClet(t)
+	check(t, m.Start(t.Context()))
+	callClet(t, m, cletMediaPackage, 0x5c, 3, 1)
+	callClet(t, m, cletGraphicsPackage, 0xd0, 0, m.clet.dataBase+0x30)
+	if names := m.WIPIUnimplementedAPIs(); len(names) != 1 || names[0] != "SKT.package7+0x5c" {
+		t.Fatalf("unimplemented calls: %v", names)
+	}
+	var saved bytes.Buffer
+	check(t, m.SaveState(&saved))
+	check(t, m.LoadState(&saved))
+	stepClet(t, m, 8)
+	if got := cletWord(t, m, 0x10); got != 7 {
+		t.Fatalf("timer did not fire after restore: %d", got)
 	}
 }
