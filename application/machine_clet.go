@@ -106,6 +106,7 @@ func (m *Machine) loadDAF(ctx context.Context, source machinecore.Source, pkg da
 	}
 	m.wipi = publicRuntime
 	publicRuntime.IndirectMemoryIDs = true
+	publicRuntime.MaskedGraphicsContext = true
 	publicRuntime.ScreenPixelGuardRows = cletScreenGuardRows
 	publicRuntime.KeyTransparentImagePixels = true
 	publicRuntime.TransparentImagePixel = cletTransparentImagePixel

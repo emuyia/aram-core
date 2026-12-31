@@ -272,6 +272,11 @@ type Runtime struct {
 	// four bytes earlier. A Clet that reads the struct directly needs the
 	// layout its own vendor's runtime wrote.
 	CompactGraphicsContext bool
+	// MaskedGraphicsContext selects the SKT spelling of MC_GrpContext: sixteen
+	// words that open with a mask of the members MC_grpSetContext has put in
+	// force, carry a transparent pixel after the two colours, and end with the
+	// font and the style. See graphicsContextOffsets.
+	MaskedGraphicsContext bool
 	// ScreenDrawingOriginY excludes a carrier's reserved top strip from
 	// drawing and pixel access, while presentation retains the full screen.
 	ScreenDrawingOriginY int

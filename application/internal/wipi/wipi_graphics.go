@@ -357,7 +357,26 @@ type graphicsContextField struct {
 // strip with the colour it reads back from offset 0x10, so with the
 // clip_enabled spelling it filled with the clip flag (black) instead of the
 // magenta it keys out, and every string arrived on a black plate.
+//
+// SKT's native WIPI-C runtime has a third spelling, selected by
+// MaskedGraphicsContext. Three titles reserve 0x40 bytes for the struct (two
+// place the next global or member exactly that far on, one spaces its context
+// globals by it), and one reads the font back from offset 0x38 to measure a
+// string. Both are what the WIPI-C member order gives when every member is a
+// full word, so that order is used here: a mask, the clip rectangle, the
+// foreground, background and transparent pixels, the alpha, the translation,
+// the pixel operation with its parameter, a reserved word, the font and the
+// style. No title examined reads any member but the font, so the mask's bit
+// per MC_grpSetContext index and the XOR mode's place in the reserved word
+// are this runtime's own.
 func (r *Runtime) graphicsContextOffsets() map[int32]graphicsContextField {
+	if r.MaskedGraphicsContext {
+		return map[int32]graphicsContextField{
+			0: {0x04, 16}, 1: {0x14, 4}, 2: {0x18, 4}, 3: {0x1c, 4}, 4: {0x20, 4},
+			5: {0x2c, 4}, 6: {0x30, 4}, 7: {0x38, 4}, 8: {0x3c, 4}, 9: {0x34, 4},
+			10: {0x24, 8},
+		}
+	}
 	if r.CompactGraphicsContext {
 		return map[int32]graphicsContextField{
 			0: {0, 16}, 1: {16, 4}, 2: {20, 4}, 4: {24, 4}, 5: {28, 4},
@@ -373,6 +392,15 @@ func (r *Runtime) graphicsContextOffsets() map[int32]graphicsContextField {
 func (r *Runtime) initializeGraphicsContext(address uint32) error {
 	if address == 0 {
 		return nil
+	}
+	if r.MaskedGraphicsContext {
+		var encoded [maskedGraphicsContextSize]byte
+		for offset, value := range map[int]uint32{
+			0x0c: 0x7fffffff, 0x10: 0x7fffffff, 0x18: r.deviceWhite(), 0x20: 255,
+		} {
+			binary.LittleEndian.PutUint32(encoded[offset:], value)
+		}
+		return r.CPU.WriteMemory(address, encoded[:])
 	}
 	values := [...]uint32{
 		0, 0, 0x7fffffff, 0x7fffffff, 0,
@@ -417,6 +445,13 @@ func (r *Runtime) transferGraphicsContext(name string, context uint32, index int
 		if err := r.CPU.WriteMemory(context+field.offset, data); err != nil {
 			return err
 		}
+		if r.MaskedGraphicsContext {
+			mask, err := r.ReadU32(context)
+			if err != nil {
+				return err
+			}
+			return r.WriteU32(context, mask|1<<uint(index))
+		}
 		if index == 0 && !r.CompactGraphicsContext {
 			return r.WriteU32(context+16, 1)
 		}
@@ -443,6 +478,59 @@ type wipiGraphicsContext struct {
 	style                    int32
 	xor                      bool
 	offsetX, offsetY         int
+	// transparentKey marks transparentPixel as in force: MC_grpDrawImage then
+	// leaves out every source pixel that equals it.
+	transparentKey   bool
+	transparentPixel uint32
+}
+
+// maskedGraphicsContextSize is the SKT MC_GrpContext, sixteen words.
+const maskedGraphicsContextSize = 64
+
+// maskedContext decodes the SKT spelling. The colours, the font and the style
+// are read as they stand; every other member counts only once
+// MC_grpSetContext has set its mask bit. A context nothing has initialised
+// is therefore an opaque, unclipped one rather than one whose zero alpha
+// hides every draw, and so is one a state saved under the earlier spelling
+// holds, whose mask word is the left edge of an unused clip.
+func (r *Runtime) maskedContext(address uint32) (wipiGraphicsContext, error) {
+	var encoded [maskedGraphicsContextSize]byte
+	if err := r.CPU.ReadMemory(address, encoded[:]); err != nil {
+		return wipiGraphicsContext{}, err
+	}
+	word := func(offset int) uint32 { return binary.LittleEndian.Uint32(encoded[offset:]) }
+	mask := word(0)
+	set := func(index uint) bool { return mask&(1<<index) != 0 }
+	context := wipiGraphicsContext{
+		foreground:     word(0x14) & 0xffffff,
+		background:     word(0x18) & 0xffffff,
+		alpha:          255,
+		pixelParameter: int32(word(0x30)),
+		font:           word(0x38),
+		style:          int32(word(0x3c)),
+	}
+	if set(0) {
+		context.clipEnabled = true
+		context.left, context.top = int(int32(word(0x04))), int(int32(word(0x08)))
+		context.right, context.bottom = int(int32(word(0x0c))), int(int32(word(0x10)))
+	}
+	if set(3) {
+		context.transparentKey = true
+		context.transparentPixel = word(0x1c)
+	}
+	if set(4) {
+		context.alpha = int32(word(0x20))
+	}
+	if set(5) {
+		context.pixelOperation = word(0x2c)
+	}
+	if set(9) {
+		context.xor = word(0x34) != 0
+	}
+	if set(10) {
+		context.offsetX, context.offsetY = int(int32(word(0x24))), int(int32(word(0x28)))
+	}
+	return context, nil
 }
 
 func (r *Runtime) context(address uint32) (wipiGraphicsContext, error) {
@@ -453,6 +541,9 @@ func (r *Runtime) context(address uint32) (wipiGraphicsContext, error) {
 			background: r.deviceWhite(),
 			alpha:      255,
 		}, nil
+	}
+	if r.MaskedGraphicsContext {
+		return r.maskedContext(address)
 	}
 	var encoded [60]byte
 	if err := r.CPU.ReadMemory(address, encoded[:]); err != nil {
@@ -924,6 +1015,12 @@ func (r *Runtime) resetPixelOpMemo() {
 // context struct handled by CompactGraphicsContext, so key the argument order
 // off the same flag.
 //
+// SKT's runtime agrees with LGT's. One of its titles installs three
+// procedures that each return their first argument when the second equals
+// the colour the title keys its sprites with, and otherwise a grey level, a
+// palette substitute or the second argument itself: the second argument is
+// the pixel being drawn.
+//
 // Every call is a synchronous guest re-entry, and a filled rectangle or a
 // colour-keyed sprite blit asks for one per pixel, so the result is memoized
 // the way the KTF WIPI-C runtime memoizes MC_GrpPixelOpProc: the procedure is
@@ -937,7 +1034,7 @@ func (r *Runtime) pixelOperationResult(
 ) (uint32, bool, error) {
 	procedure := context.pixelOperation
 	first, second := foreground, destination
-	if r.CompactGraphicsContext {
+	if r.CompactGraphicsContext || r.MaskedGraphicsContext {
 		first, second = destination, foreground
 	}
 	key := wipiPixelOpKey{
@@ -1207,16 +1304,18 @@ func (r *Runtime) setRGBPixels(args []uint32) error {
 }
 
 func (r *Runtime) copyFramebuffer(args []uint32) error {
-	return r.copyFramebufferAlpha(args, nil)
+	return r.copyFramebufferAlpha(args, nil, false)
 }
 
 // copyFramebufferAlpha copies a rectangle between two framebuffers, leaving
 // the destination untouched wherever alpha marks the source transparent. A nil
 // alpha copies every pixel, which is what MC_grpCopyFrameBuffer and
-// MC_grpCopyArea do.
+// MC_grpCopyArea do. With keyed set, a source pixel that equals the
+// context's transparent pixel is left out as well.
 func (r *Runtime) copyFramebufferAlpha(
 	args []uint32,
 	alpha *wipiImageAlpha,
+	keyed bool,
 ) error {
 	destination, ok := r.drawingFramebuffer(args[0])
 	if !ok {
@@ -1238,7 +1337,8 @@ func (r *Runtime) copyFramebufferAlpha(
 	if err != nil {
 		return err
 	}
-	if (alpha == nil || len(alpha.mask) == 0) &&
+	keyed = keyed && graphicsContext.transparentKey
+	if !keyed && (alpha == nil || len(alpha.mask) == 0) &&
 		source.BitsPerPixel == destination.BitsPerPixel &&
 		graphicsContext.pixelOperation == 0 &&
 		!graphicsContext.xor && graphicsContext.alpha >= 0xff {
@@ -1283,15 +1383,21 @@ func (r *Runtime) copyFramebufferAlpha(
 			}
 		}
 	}
+	masked := alpha != nil && len(alpha.mask) != 0
 	var transparent []bool
-	if alpha != nil && len(alpha.mask) != 0 {
+	if masked || keyed {
 		transparent = make([]bool, width)
 	}
+	key := graphicsContext.transparentPixel
+	if sourceBytesPerPixel == 2 {
+		key &= 0xffff
+	} else {
+		key &= 0xffffff
+	}
 	for row := 0; row < height; row++ {
-		if transparent != nil {
-			for column := range transparent {
-				transparent[column] = alpha.transparentAt(sx+column, sy+row)
-			}
+		for column := range transparent {
+			transparent[column] = masked && alpha.transparentAt(sx+column, sy+row) ||
+				keyed && pixels[row*width+column] == key
 		}
 		if err := r.compositeSpan(
 			destination,

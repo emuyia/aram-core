@@ -594,7 +594,10 @@ func (r *Runtime) drawImage(args []uint32) error {
 	translated[5] = descriptor.framebuffer
 	// MC_grpDrawImage composites the image's transparency; the framebuffer
 	// copy it is built on does not, which is why the mask is threaded through.
-	return r.copyFramebufferAlpha(translated, alpha)
+	// A transparent pixel set in the context applies here too: a title whose
+	// art is opaque over one background colour sets that colour with
+	// MC_grpSetContext and draws its sprites with this call.
+	return r.copyFramebufferAlpha(translated, alpha, true)
 }
 
 func (r *Runtime) drawArc(fill bool, args []uint32) error {
