@@ -32,6 +32,15 @@ const (
 	// address the row immediately before or after the visible screen. Keep one
 	// row mapped on each side while preserving the guest-visible dimensions.
 	cletScreenGuardRows = 1
+
+	// cletTransparentImagePixel is the RGB565 value SKT's native runtime
+	// stores in a decoded image wherever the source is transparent. A title
+	// that blits its own sprites has no other way to see transparency, so it
+	// records this value beside each image it loads and skips the source
+	// pixels equal to it: left as the source's hidden colour, every glyph of a
+	// font sheet came out as a filled cell and every sprite as its bounding
+	// rectangle.
+	cletTransparentImagePixel = uint32(0xfff7)
 )
 
 // cletRuntime drives a native WIPI-C Clet: an image with no main loop of its
@@ -98,6 +107,8 @@ func (m *Machine) loadDAF(ctx context.Context, source machinecore.Source, pkg da
 	m.wipi = publicRuntime
 	publicRuntime.IndirectMemoryIDs = true
 	publicRuntime.ScreenPixelGuardRows = cletScreenGuardRows
+	publicRuntime.KeyTransparentImagePixels = true
+	publicRuntime.TransparentImagePixel = cletTransparentImagePixel
 	publicRuntime.OfflineCarrierAuth = m.offlineCarrierAuth
 	publicRuntime.CarrierExchange = m.carrierExchange
 	publicRuntime.InvokeSync = func(

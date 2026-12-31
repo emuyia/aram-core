@@ -381,14 +381,25 @@ func (r *Runtime) paintServiceImageFrame(
 	}
 	width := min(framebuffer.Width, int(descriptor.Width))
 	height := min(framebuffer.Height, int(descriptor.Height))
-	for y := 0; y < height; y++ {
-		for x := 0; x < width; x++ {
+	// A keyed image marks what the source leaves transparent, which includes
+	// whatever part of the framebuffer the source does not cover: the blit
+	// mask treats those pixels as transparent too.
+	columns, rows := width, height
+	if r.KeyTransparentImagePixels {
+		columns, rows = framebuffer.Width, framebuffer.Height
+	}
+	for y := 0; y < rows; y++ {
+		for x := 0; x < columns; x++ {
+			pixel := r.TransparentImagePixel
 			offset := (y*int(descriptor.Width) + x) * 4
-			pixel := r.devicePixelFromRGB(
-				uint32(pixels[offset]),
-				uint32(pixels[offset+1]),
-				uint32(pixels[offset+2]),
-			)
+			if x < width && y < height &&
+				(!r.KeyTransparentImagePixels || pixels[offset+3] != 0) {
+				pixel = r.devicePixelFromRGB(
+					uint32(pixels[offset]),
+					uint32(pixels[offset+1]),
+					uint32(pixels[offset+2]),
+				)
+			}
 			if err := r.writeFramebufferPixel(framebuffer, x, y, pixel); err != nil {
 				return err
 			}

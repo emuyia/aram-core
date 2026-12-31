@@ -286,6 +286,14 @@ type Runtime struct {
 	// descriptor takes the standard field order: width, height, bytes per
 	// line, bits per pixel, pixel ID.
 	IndirectMemoryIDs bool
+	// KeyTransparentImagePixels makes MC_grpCreateImage store
+	// TransparentImagePixel wherever the decoded source is fully transparent.
+	// An image framebuffer has no alpha channel, and a runtime that marks
+	// transparency there with one reserved device pixel is the only thing a
+	// title compositing its own sprites has to tell them apart: it reads the
+	// framebuffer and skips every pixel equal to that value.
+	KeyTransparentImagePixels bool
+	TransparentImagePixel     uint32
 
 	// DisplayInfoReturnsCount selects LGT Raptor's MC_grpGetDisplayInfo
 	// return value. The Samsung WIPI-C runtime answers M_E_SUCCESS (0) after

@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"path/filepath"
 	"testing"
@@ -216,6 +218,64 @@ func TestCletPrivateImportBindings(t *testing.T) {
 		handle != machine.wipi.ScreenHandle {
 		t.Fatalf("extended screen import: handled=%t handle=%#x screen=%#x",
 			handled, handle, machine.wipi.ScreenHandle)
+	}
+}
+
+// cletCall dispatches one bound WIPI-C import with the Clet's argument
+// registers and returns its result.
+func cletCall(t *testing.T, machine *Machine, name string, args ...uint32) uint32 {
+	t.Helper()
+	for register, value := range args {
+		check(t, machine.cpu.WriteRegister(uint32(register), value))
+	}
+	check(t, machine.cpu.WriteRegister(cpu.RegisterLR, guest.ReturnSentinel|1))
+	handled, err := machine.wipi.DispatchTrap(context.Background(),
+		machine.wipi.Layout.StubByName[name]&^1)
+	check(t, err)
+	if !handled {
+		t.Fatalf("%s is not bound", name)
+	}
+	result, err := machine.cpu.ReadRegister(cpu.RegisterR0)
+	check(t, err)
+	return result
+}
+
+// An SKT title composes its own text and sprites out of the image
+// framebuffer, and the only transparency it can see there is the pixel its
+// platform stores for a transparent source pixel.
+func TestCletImageMarksTransparencyWithThePlatformPixel(t *testing.T) {
+	machine := newSyntheticClet(t)
+	word := func(address uint32) uint32 {
+		t.Helper()
+		var encoded [4]byte
+		check(t, machine.cpu.ReadMemory(address, encoded[:]))
+		return binary.LittleEndian.Uint32(encoded[:])
+	}
+	// A glyph pixel beside a background the source hides behind its alpha.
+	sprite := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	sprite.SetNRGBA(0, 0, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
+	sprite.SetNRGBA(1, 0, color.NRGBA{G: 0x20, B: 0x08})
+	var encoded bytes.Buffer
+	check(t, png.Encode(&encoded, sprite))
+
+	source := cletCall(t, machine, "MC_knlCalloc", uint32(encoded.Len()))
+	check(t, machine.cpu.WriteMemory(word(source), encoded.Bytes()))
+	output := machine.clet.dataBase + 0x30
+	if status := cletCall(t, machine, "MC_grpCreateImage",
+		output, source, 0, uint32(encoded.Len())); status != uint32(guest.WIPIImageDone) {
+		t.Fatalf("MC_grpCreateImage returned %d", int32(status))
+	}
+	// The title's own route to the pixels: framebuffer handle, descriptor,
+	// pixel memory ID.
+	framebuffer := cletCall(t, machine, "MC_grpGetImageFrameBuffer", word(output))
+	pixels := word(word(word(framebuffer) + 16))
+	var raw [4]byte
+	check(t, machine.cpu.ReadMemory(pixels, raw[:]))
+	glyph := binary.LittleEndian.Uint16(raw[:2])
+	background := binary.LittleEndian.Uint16(raw[2:])
+	if glyph != 0xffff || uint32(background) != cletTransparentImagePixel {
+		t.Fatalf("image pixels = %#04x, %#04x; want 0xffff and the transparent pixel %#04x",
+			glyph, background, cletTransparentImagePixel)
 	}
 }
 
