@@ -444,8 +444,12 @@ func modeledKernelAPIs() []string {
 }
 
 // indirectMemoryHeader is the space an indirect memory ID keeps ahead of its
-// data: the cell holding the data pointer, padded to the heap's alignment.
-const indirectMemoryHeader = uint32(8)
+// data: the cell holding the data pointer and nothing else. The data follows
+// the cell directly, and a title may depend on that: one wraps MC_knlCalloc in
+// an allocator that hands out the data pointer and refuses a block whose cell
+// does not hold the address after it, then finds the ID again to free the
+// block by stepping one word back from the pointer.
+const indirectMemoryHeader = uint32(4)
 
 // allocateIndirect serves MC_knlAlloc under the indirect memory-ID
 // convention: the returned ID addresses a cell that holds the data pointer.

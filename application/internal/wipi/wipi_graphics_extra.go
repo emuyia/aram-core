@@ -51,12 +51,41 @@ func (r *Runtime) imageSource(bufferID uint32) (address, size uint32, ok bool, e
 	return address, extent - (address - bufferID), true, nil
 }
 
+// imageDescriptorAddress returns where an image handle's descriptor lives.
+//
+// Under the indirect memory-ID convention an image handle is a memory ID like
+// any other: its first word points at the descriptor, which follows it. A
+// title that composites an image itself goes handle, descriptor, framebuffer
+// handle, framebuffer descriptor, pixel ID, pixels without asking the
+// platform for any of them, so a handle that was the descriptor's own address
+// left it reading the image's width as a pointer. An image restored from a
+// state saved before the handle became an ID still has its descriptor at the
+// handle, and the ID cell tells the two apart.
+func (r *Runtime) imageDescriptorAddress(handle uint32) (uint32, bool, error) {
+	extent := r.Heap.Allocations[handle]
+	if handle == 0 || extent < wipiImageDescriptorSize {
+		return 0, false, nil
+	}
+	if !r.IndirectMemoryIDs || extent < wipiImageDescriptorSize+indirectMemoryHeader {
+		return handle, true, nil
+	}
+	pointer, err := r.ReadU32(handle)
+	if err != nil {
+		return 0, false, err
+	}
+	if pointer != handle+indirectMemoryHeader {
+		return handle, true, nil
+	}
+	return pointer, true, nil
+}
+
 func (r *Runtime) readImage(handle uint32) (wipiImageDescriptor, bool, error) {
-	if handle == 0 || r.Heap.Allocations[handle] < wipiImageDescriptorSize {
-		return wipiImageDescriptor{}, false, nil
+	address, ok, err := r.imageDescriptorAddress(handle)
+	if err != nil || !ok {
+		return wipiImageDescriptor{}, false, err
 	}
 	var encoded [wipiImageDescriptorSize]byte
-	if err := r.CPU.ReadMemory(handle, encoded[:]); err != nil {
+	if err := r.CPU.ReadMemory(address, encoded[:]); err != nil {
 		return wipiImageDescriptor{}, false, err
 	}
 	legacyLayout := binary.LittleEndian.Uint32(encoded[0:4]) == wipiImageMagic
@@ -118,15 +147,22 @@ func (r *Runtime) writeImage(handle uint32, descriptor wipiImageDescriptor) erro
 	// private marker first. Preserve that spelling while advancing an animated
 	// image restored from an older save state. New images expose the framebuffer
 	// as their first word, matching LGT Raptor's MC_GrpImage ABI.
+	address, ok, err := r.imageDescriptorAddress(handle)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("image handle is not allocated")
+	}
 	var first [4]byte
-	if err := r.CPU.ReadMemory(handle, first[:]); err == nil &&
+	if err := r.CPU.ReadMemory(address, first[:]); err == nil &&
 		binary.LittleEndian.Uint32(first[:]) == wipiImageMagic {
 		values[0], values[1] = values[1], values[0]
 	}
 	for index, value := range values {
 		binary.LittleEndian.PutUint32(encoded[index*4:], value)
 	}
-	return r.CPU.WriteMemory(handle, encoded[:])
+	return r.CPU.WriteMemory(address, encoded[:])
 }
 
 func (r *Runtime) imageProperty(handle uint32, property int32) (int32, error) {
@@ -212,7 +248,7 @@ func (r *Runtime) createImage(
 	if err := r.paintServiceImageFrame(framebuffer, info.Frames[0].Surface, true); err != nil {
 		return guest.WIPIBadFormat, err
 	}
-	handle, err := r.Heap.Allocate(wipiImageDescriptorSize, true)
+	handle, err := r.allocateImageHandle()
 	if err != nil {
 		return guest.WIPINoMemory, err
 	}
@@ -264,6 +300,23 @@ func (r *Runtime) createImage(
 	releaseAsset = false
 	cleanupFramebuffer = false
 	return guest.WIPIImageDone, nil
+}
+
+// allocateImageHandle reserves an image's descriptor, behind a memory ID cell
+// when handles are memory IDs.
+func (r *Runtime) allocateImageHandle() (uint32, error) {
+	if !r.IndirectMemoryIDs {
+		return r.Heap.Allocate(wipiImageDescriptorSize, true)
+	}
+	handle, err := r.Heap.Allocate(wipiImageDescriptorSize+indirectMemoryHeader, true)
+	if err != nil || handle == 0 {
+		return 0, err
+	}
+	if err := r.WriteU32(handle, handle+indirectMemoryHeader); err != nil {
+		r.Heap.Release(handle)
+		return 0, err
+	}
+	return handle, nil
 }
 
 func (r *Runtime) destroyImage(handle uint32) error {
