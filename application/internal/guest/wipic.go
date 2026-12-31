@@ -65,6 +65,11 @@ func SortedUint32Keys[V any](values map[uint32]V) []uint32 {
 	return keys
 }
 
+// Font packs an MC_grpGetFont request into the handle the text calls take.
+func Font(face, size, style uint32) uint32 {
+	return face&0xe0 | style<<8 | size&0x1f
+}
+
 func FontHeight(font uint32) int {
 	switch font & 0x1f {
 	case 8:

@@ -98,7 +98,7 @@ func (r *Runtime) dispatchGraphics(name string) (guest.WIPIReturn, bool, error) 
 	case "MC_grpGetDisplayInfo":
 		return r.getDisplayInfo(args[0], args[1])
 	case "MC_grpGetFont":
-		return guest.WIPIReturn{Low: args[0]&0xe0 | args[2]<<8 | args[1]&0x1f}, true, nil
+		return guest.WIPIReturn{Low: guest.Font(args[0], args[1], args[2])}, true, nil
 	case "MC_grpGetFontHeight", "MC_grpGetFontAscent", "MC_grpGetFontDescent":
 		height := guest.FontHeight(args[0])
 		switch name {

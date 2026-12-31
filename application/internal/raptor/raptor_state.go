@@ -32,7 +32,7 @@ type SavedState struct {
 	importSlots       []raptorImportKey
 	ImportTrace       []raptorImportCall
 	CallbackTasks     []*CallbackTask
-	ime               *inputMethod
+	ime               *wipirt.InputMethod
 	java              *javaState
 	javaHost          *ktfrt.SavedState
 }
