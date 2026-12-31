@@ -1,6 +1,7 @@
 // Package daf recognizes the SKT native WIPI-C application: a ".daf"
-// executable distributed beside a ".mod" installer record whose content type
-// is application/x-wipi-app.
+// executable distributed beside a ".mod" or ".mob" installer record whose
+// content type is application/x-wipi-app. The two may sit in a folder of the
+// archive; that folder is then the application's directory.
 //
 // The executable is a relocatable ARM image. Text is linked at address zero
 // and data at LinkedDataBase; a compact relocation stream names every word
@@ -50,6 +51,15 @@ var Magic = []byte("gwZH")
 
 // CompressedMagic is the image header tag for the compressed-text variant.
 var CompressedMagic = []byte("cyXN")
+
+// RevisedMagic is the image header tag of the second plain revision. Its
+// header, sections and relocation streams are laid out like Magic's; such an
+// executable leaves its application identifier zero and is distributed with a
+// ".mob" installer record.
+var RevisedMagic = []byte("o}[@")
+
+// recordExtensions are the installer record's spellings, in lookup order.
+var recordExtensions = []string{".mod", ".mob"}
 
 var ErrNotPackage = errors.New("not an SKT native WIPI-C package")
 
@@ -108,15 +118,34 @@ type Image struct {
 type Package struct {
 	BaseName string
 	DAFName  string
-	MODName  string
-	Image    Image
-	Module   []byte
+	// MODName is the installer record, whichever extension it carries.
+	MODName string
+	Image   Image
+	Module  []byte
 	// Files holds every archive member by its stored name.
 	Files map[string][]byte
 }
 
+// ApplicationFiles returns what the archive carries beside the executable and
+// its installer record, named relative to the executable's folder. Members
+// outside that folder are not the application's and are left out.
+func (p Package) ApplicationFiles() map[string][]byte {
+	folder := ""
+	if index := strings.LastIndexByte(p.DAFName, '/'); index >= 0 {
+		folder = p.DAFName[:index+1]
+	}
+	result := make(map[string][]byte)
+	for name, data := range p.Files {
+		if name == p.DAFName || name == p.MODName || !strings.HasPrefix(name, folder) {
+			continue
+		}
+		result[name[len(folder):]] = data
+	}
+	return result
+}
+
 // Inspect recognizes a distribution ZIP holding exactly one ".daf" executable
-// with a basename-matched ".mod" record.
+// with a basename-matched installer record in the same folder.
 func Inspect(data []byte) (Package, error) {
 	if len(data) < 4 || !bytes.Equal(data[:4], []byte("PK\x03\x04")) {
 		return Package{}, ErrNotPackage
@@ -139,9 +168,14 @@ func Inspect(data []byte) (Package, error) {
 	}
 	dafName := found[0]
 	base := strings.TrimSuffix(dafName, path.Ext(dafName))
-	modName, _ := zipname.Find(files, base+".mod")
+	modName := ""
+	for _, extension := range recordExtensions {
+		if modName, _ = zipname.Find(files, base+extension); modName != "" {
+			break
+		}
+	}
 	if modName == "" {
-		return Package{}, &FormatError{Path: dafName, Reason: "no matching .mod installer record"}
+		return Package{}, &FormatError{Path: dafName, Reason: "no matching .mod or .mob installer record"}
 	}
 	image, err := Parse(files[dafName])
 	if err != nil {
@@ -170,7 +204,7 @@ func Parse(data []byte) (Image, error) {
 	}
 	header := data[OuterHeaderSize:]
 	compressed := bytes.Equal(header[:4], CompressedMagic)
-	if !compressed && !bytes.Equal(header[:4], Magic) {
+	if !compressed && !bytes.Equal(header[:4], Magic) && !bytes.Equal(header[:4], RevisedMagic) {
 		return fail("magic mismatch")
 	}
 	word := func(offset int) uint32 { return binary.LittleEndian.Uint32(header[offset:]) }

@@ -142,6 +142,33 @@ func TestParseReadsCompressedTextVariant(t *testing.T) {
 	}
 }
 
+// The second plain revision differs from the first in its header tag alone.
+func TestParseReadsRevisedPlainVariant(t *testing.T) {
+	spec := syntheticSpec()
+	revised := daftest.Build(spec)
+	copy(revised[daf.OuterHeaderSize:], daf.RevisedMagic)
+	image, err := daf.Parse(revised)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(image.Text, spec.Text) || !bytes.Equal(image.Data, spec.Data) ||
+		image.BSSSize != spec.BSSSize || image.Entries != spec.Entries ||
+		len(image.TextRelocations) != len(spec.TextRelocations) ||
+		len(image.DataRelocations) != len(spec.DataRelocations) ||
+		len(image.Resources) != len(spec.Resources) {
+		t.Fatalf("revised image was not read like the first revision: %+v", image)
+	}
+
+	// The compressed variant keeps its own header size; the revised tag does
+	// not select it.
+	compressed := compressText(t, daftest.Build(spec))
+	copy(compressed[daf.OuterHeaderSize:], daf.RevisedMagic)
+	var formatErr *daf.FormatError
+	if _, err := daf.Parse(compressed); !errors.As(err, &formatErr) {
+		t.Fatalf("revised tag over a compressed header: %v", err)
+	}
+}
+
 // Loading moves text and data to the chosen bases, leaves a self-relative
 // word alone, and replaces the import pointer marker with the import root.
 func TestLoadRelocatesBothSections(t *testing.T) {
@@ -256,5 +283,58 @@ func TestInspectRecognizesTheDistributionArchive(t *testing.T) {
 	var formatErr *daf.FormatError
 	if _, err := daf.Inspect(archive(t, map[string][]byte{"0000000001.daf": image})); !errors.As(err, &formatErr) {
 		t.Fatalf("executable without its installer record: %v", err)
+	}
+	files := pkg.ApplicationFiles()
+	if len(files) != 1 || string(files["savedata.dat"]) != "save" {
+		t.Fatalf("application files = %v", files)
+	}
+}
+
+// The installer record may be spelled ".mob", and the application may be
+// packed in a folder. Its directory is then that folder: members elsewhere in
+// the archive are not the application's, and a record beside another folder's
+// executable is not this one's.
+func TestInspectRecognizesAFolderedApplicationWithAMobRecord(t *testing.T) {
+	image := daftest.Build(syntheticSpec())
+	pkg, err := daf.Inspect(archive(t, map[string][]byte{
+		"handset_0000000002/0000000002.daf":    image,
+		"handset_0000000002/0000000002.mob":    []byte("installer record"),
+		"handset_0000000002/0000000002.wmr":    []byte("icon"),
+		"handset_0000000002/data/savedata.dat": []byte("save"),
+		"notes.json":                           []byte("{}"),
+		"handset_0000000002x.txt":              []byte("neighbour"),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg.BaseName != "0000000002" || pkg.DAFName != "handset_0000000002/0000000002.daf" ||
+		pkg.MODName != "handset_0000000002/0000000002.mob" || string(pkg.Module) != "installer record" {
+		t.Fatalf("package = %q %q %q", pkg.BaseName, pkg.DAFName, pkg.MODName)
+	}
+	files := pkg.ApplicationFiles()
+	if len(files) != 2 || string(files["0000000002.wmr"]) != "icon" ||
+		string(files["data/savedata.dat"]) != "save" {
+		t.Fatalf("application files = %v", files)
+	}
+
+	// ".mod" is preferred when an archive carries both spellings.
+	pkg, err = daf.Inspect(archive(t, map[string][]byte{
+		"0000000003.daf": image,
+		"0000000003.mob": []byte("mob"),
+		"0000000003.mod": []byte("mod"),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg.MODName != "0000000003.mod" || len(pkg.ApplicationFiles()) != 1 {
+		t.Fatalf("record = %q, application files = %v", pkg.MODName, pkg.ApplicationFiles())
+	}
+
+	var formatErr *daf.FormatError
+	if _, err := daf.Inspect(archive(t, map[string][]byte{
+		"a/0000000004.daf": image,
+		"b/0000000004.mob": []byte("elsewhere"),
+	})); !errors.As(err, &formatErr) {
+		t.Fatalf("record in another folder: %v", err)
 	}
 }

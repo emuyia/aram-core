@@ -115,11 +115,16 @@ func syntheticClet() []byte {
 
 func newSyntheticClet(t *testing.T) *Machine {
 	t.Helper()
-	archive := testZIP(t, map[string][]byte{
+	return newCletFromArchive(t, map[string][]byte{
 		"0000000001.daf": syntheticClet(),
 		"0000000001.mod": []byte("installer record"),
 		"savedata.dat":   []byte("bundled save"),
 	})
+}
+
+func newCletFromArchive(t *testing.T, files map[string][]byte) *Machine {
+	t.Helper()
+	archive := testZIP(t, files)
 	created, err := NewFactory().Create(context.Background(), machinecore.Source{
 		Name:     "clet.zip",
 		ReaderAt: bytes.NewReader(archive),
@@ -218,6 +223,43 @@ func TestCletPrivateImportBindings(t *testing.T) {
 		handle != machine.wipi.ScreenHandle {
 		t.Fatalf("extended screen import: handled=%t handle=%#x screen=%#x",
 			handled, handle, machine.wipi.ScreenHandle)
+	}
+}
+
+// A later packaging puts the application in a folder beside a ".mob" record
+// and tags its executable differently. The folder is the application's
+// directory: MC_fs names what is in it without the folder, and nothing
+// outside it.
+func TestCletRunsAFolderedRevisedPackage(t *testing.T) {
+	executable := syntheticClet()
+	copy(executable[daf.OuterHeaderSize:], daf.RevisedMagic)
+	machine := newCletFromArchive(t, map[string][]byte{
+		"handset_0000000002/0000000002.daf": executable,
+		"handset_0000000002/0000000002.mob": []byte("installer record"),
+		"handset_0000000002/savedata.dat":   []byte("bundled save"),
+		"notes.json":                        []byte("{}"),
+	})
+	if info := machine.ImageInfo(); info.SourceKind != loader.KindDAF || info.ProfileID != CletProfileID {
+		t.Fatalf("image info = %+v", info)
+	}
+	check(t, machine.Start(context.Background()))
+	if id := cletWord(t, machine, 0x0c); id == 0 {
+		t.Fatal("startClet did not run")
+	}
+
+	name := machine.clet.dataBase + 0x30
+	exists := func(path string) uint32 {
+		t.Helper()
+		check(t, machine.cpu.WriteMemory(name, append([]byte(path), 0)))
+		return cletCall(t, machine, "MC_fsIsExist", name, 1)
+	}
+	if status := exists("savedata.dat"); status != 0 {
+		t.Fatalf("bundled file: MC_fsIsExist = %d", int32(status))
+	}
+	for _, path := range []string{"notes.json", "handset_0000000002/savedata.dat", "0000000002.mob"} {
+		if status := exists(path); status == 0 {
+			t.Errorf("%s is visible to the application", path)
+		}
 	}
 }
 

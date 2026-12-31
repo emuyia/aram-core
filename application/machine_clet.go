@@ -128,13 +128,7 @@ func (m *Machine) loadDAF(ctx context.Context, source machinecore.Source, pkg da
 	m.initialResources = resources
 	// Whatever else the archive carries beside the executable is the
 	// application's own directory, which it opens through MC_fs.
-	directory := make(map[string][]byte)
-	for name, data := range pkg.Files {
-		if name != pkg.DAFName && name != pkg.MODName {
-			directory[name] = data
-		}
-	}
-	publicRuntime.RegisterSharedPackageFiles(directory)
+	publicRuntime.RegisterSharedPackageFiles(pkg.ApplicationFiles())
 	if err := m.installWIPIResources(); err != nil {
 		return err
 	}
