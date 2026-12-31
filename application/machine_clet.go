@@ -111,6 +111,7 @@ func (m *Machine) loadDAF(ctx context.Context, source machinecore.Source, pkg da
 	publicRuntime.KeyTransparentImagePixels = true
 	publicRuntime.TransparentImagePixel = cletTransparentImagePixel
 	publicRuntime.OfflineCarrierAuth = m.offlineCarrierAuth
+	publicRuntime.RefuseUnservedSockets = true
 	publicRuntime.CarrierExchange = m.carrierExchange
 	publicRuntime.InvokeSync = func(
 		callbackContext context.Context,

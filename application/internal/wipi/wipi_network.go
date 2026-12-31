@@ -157,16 +157,26 @@ func (r *Runtime) dispatchNetwork(name string) (guest.WIPIReturn, bool, error) {
 		); err != nil {
 			return guest.WIPIReturn{Low: ^uint32(0)}, true, nil
 		}
+		served := !r.RefuseUnservedSockets || shared.IsLocalSocketEndpoint(host, socket.port)
 		if err := r.Services.CompleteSocketResponse(
 			r.ServiceOwner,
 			serviceID,
-			true,
+			served,
 			r.Services.Clock.Monotonic(),
 		); err != nil {
 			return guest.WIPIReturn{Low: ^uint32(0)}, true, nil
 		}
-		socket.connected = true
-		r.EnqueueCallback(arg(3), arg(0), 0, arg(4))
+		// Playback can supply the result observed under an older endpoint map.
+		info, err := r.Services.Network.SocketInfo(r.ServiceOwner, serviceID)
+		if err != nil {
+			return guest.WIPIReturn{}, true, err
+		}
+		socket.connected = info.State == shared.ConnectionConnected
+		result := uint32(0)
+		if !socket.connected {
+			result = ^uint32(0)
+		}
+		r.EnqueueCallback(arg(3), arg(0), result, arg(4))
 		return guest.WIPIReturn{}, true, nil
 	case "MC_netSocketBind":
 		socket := r.sockets[int32(arg(0))]

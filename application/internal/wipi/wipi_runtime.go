@@ -359,6 +359,12 @@ type Runtime struct {
 	networkParameter uint32
 	sockets          map[int32]*wipiSocket
 	nextSocket       int32
+	// RefuseUnservedSockets makes MC_netSocketConnect report failure through
+	// its callback when nothing serves the endpoint. A title that asks its
+	// publisher's long-gone server a question waits for the answer for as
+	// long as the connection looks open; told that it could not connect, it
+	// takes its own offline path.
+	RefuseUnservedSockets bool
 	// OfflineCarrierAuth, when set, emulates a shut-down LGT carrier billing
 	// server by acknowledging each carrier-framed socket request so an
 	// auth-gated title reaches gameplay instead of blocking on its connecting
