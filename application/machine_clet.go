@@ -227,7 +227,14 @@ func (m *Machine) stepCletFrame(ctx context.Context) error {
 	if !started {
 		return m.runCletStart(ctx)
 	}
-	_, _, err := m.pumpWIPICallbacks(ctx, guest.WIPIFrameDuration)
+	result, _, err := m.pumpWIPICallbacks(ctx, guest.WIPIFrameDuration)
+	if err == nil && result.Instructions != 0 {
+		// Callbacks are all a started Clet runs. Without this, the machine
+		// would report startClet's result for the rest of the session.
+		guard.lock()
+		m.lastResult = result
+		guard.unlock()
+	}
 	return err
 }
 

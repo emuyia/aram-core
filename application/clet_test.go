@@ -484,3 +484,21 @@ func TestCletInterruptedCallbackCannotHideFailedRestore(t *testing.T) {
 		t.Fatal("saved a faulted guest")
 	}
 }
+
+// Diagnostics read the machine's last result. A started Clet runs only
+// callbacks, so the result must follow them; frames without one leave it.
+func TestCletLastResultFollowsItsCallbacks(t *testing.T) {
+	machine := newSyntheticClet(t)
+	check(t, machine.Start(context.Background()))
+	started := machine.LastResult()
+	check(t, machine.QueueInput(machinecore.InputEvent{Control: "ok", Pressed: true}))
+	stepClet(t, machine, 1)
+	event := machine.LastResult()
+	if event.Instructions == 0 || event.Instructions == started.Instructions {
+		t.Fatalf("result after an event = %+v, after startClet %+v", event, started)
+	}
+	stepClet(t, machine, 1)
+	if idle := machine.LastResult(); idle != event {
+		t.Fatalf("result after an idle frame = %+v, want %+v", idle, event)
+	}
+}
