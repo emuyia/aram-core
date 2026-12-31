@@ -97,7 +97,7 @@ func TestRaptorInputMethodRejectsShortBufferWithoutAdvancing(t *testing.T) {
 	check(t, r.CPU.WriteRegister(cpu.RegisterSP, memory+96))
 	check(t, public.WriteU32(memory+96, memory+32))
 	check(t, public.WriteU32(memory+100, memory+68))
-	r.inputMethod().automata.SetMode(ime.ModeKorean)
+	r.inputMethod().SetMode(uint32(ime.ModeKorean))
 	before := *r.inputMethod()
 	for _, capacity := range []uint32{0, 1, ^uint32(0)} {
 		check(t, r.CPU.WriteMemory(memory, bytes.Repeat([]byte{0xa5}, 72)))
@@ -120,7 +120,7 @@ func TestRaptorInputMethodRejectsShortBufferWithoutAdvancing(t *testing.T) {
 	check(t, public.WriteU32(memory+68, 16))
 	result, _, _, err := r.DispatchPrivateImport(304)
 	check(t, err)
-	if result.Low != 1 || r.inputMethod().preedit != 'ㄱ' {
+	if result.Low != 1 || r.inputMethod().Preedit() != 'ㄱ' {
 		t.Fatal("retry did not produce the first consonant")
 	}
 	// A release and an unsupported key must not rotate the current candidate.
@@ -156,7 +156,7 @@ func TestRaptorInputMethodZeroInitializedAdjacentSizes(t *testing.T) {
 	check(t, public.WriteU32(memory+96, memory+16))
 	check(t, public.WriteU32(memory+100, memory+28))
 	check(t, r.CPU.WriteMemory(memory+32, []byte{0xa5, 0xa5}))
-	r.inputMethod().automata.SetMode(ime.ModeKorean)
+	r.inputMethod().SetMode(uint32(ime.ModeKorean))
 	for reg, value := range []uint32{'5', 502, memory, memory + 12} {
 		check(t, r.CPU.WriteRegister(uint32(reg), value))
 	}
@@ -190,9 +190,18 @@ func TestRaptorInputMethodStateRoundTripAndLegacyModes(t *testing.T) {
 	r := &Runtime{CPU: public.CPU, Public: public}
 	check(t, r.RestoreImage())
 	check(t, r.InstallInterfaces())
-	r.inputMethod().automata.SetMode(ime.ModeKorean)
-	r.inputMethod().automata.Press('4')
-	r.inputMethod().preedit = 'ㄱ'
+	r.inputMethod().SetMode(uint32(ime.ModeKorean))
+	memory, err := public.Heap.Allocate(40, true)
+	check(t, err)
+	check(t, public.WriteU32(memory+32, 16))
+	check(t, public.WriteU32(memory+36, 16))
+	composed, err := public.HandleInputMethod(r.inputMethod(),
+		[6]uint32{'4', raptorKeyPressEvent, memory, memory + 32, memory + 16, memory + 36})
+	check(t, err)
+	if composed.Low != 1 || r.ime.Preedit() != 'ㄱ' {
+		t.Fatalf("compose = %d, preedit %q", composed.Low, r.ime.Preedit())
+	}
+	before := r.ime.Words()
 	var saved bytes.Buffer
 	w := guest.NewStateWriter(&saved)
 	check(t, WriteState(r, r.CPU, w))
@@ -202,7 +211,7 @@ func TestRaptorInputMethodStateRoundTripAndLegacyModes(t *testing.T) {
 	check(t, err)
 	r.ime = nil
 	check(t, RestoreState(r, r.CPU, state))
-	if r.ime.preedit != 'ㄱ' || r.ime.automata.CurrentMode() != ime.ModeKorean {
+	if r.ime.Words() != before || r.ime.Preedit() != 'ㄱ' || r.ime.Mode() != uint32(ime.ModeKorean) {
 		t.Fatal("state lost IME mode or preedit")
 	}
 	for _, schema := range []uint32{2, 3} {
@@ -221,7 +230,7 @@ func TestRaptorInputMethodStateRoundTripAndLegacyModes(t *testing.T) {
 		check(t, err)
 		mode, err := public.ReadCString(pointer)
 		check(t, err)
-		if string(mode) != "KO" || r.inputMethod().preedit != 0 {
+		if string(mode) != "KO" || r.inputMethod().Preedit() != 0 {
 			t.Fatalf("schema %d did not restore immutable mode table/default IME", schema)
 		}
 	}

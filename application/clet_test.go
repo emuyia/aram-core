@@ -5,14 +5,15 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/mirusu400/aram-core/application/internal/guest"
-	wipirt "github.com/mirusu400/aram-core/application/internal/wipi"
 	machinecore "github.com/mirusu400/aram-core/core"
 	"github.com/mirusu400/aram-core/cpu"
 	"github.com/mirusu400/aram-core/debugkit"
@@ -114,11 +115,16 @@ func syntheticClet() []byte {
 
 func newSyntheticClet(t *testing.T) *Machine {
 	t.Helper()
-	archive := testZIP(t, map[string][]byte{
+	return newCletFromArchive(t, map[string][]byte{
 		"0000000001.daf": syntheticClet(),
 		"0000000001.mod": []byte("installer record"),
 		"savedata.dat":   []byte("bundled save"),
 	})
+}
+
+func newCletFromArchive(t *testing.T, files map[string][]byte) *Machine {
+	t.Helper()
+	archive := testZIP(t, files)
 	created, err := NewFactory().Create(context.Background(), machinecore.Source{
 		Name:     "clet.zip",
 		ReaderAt: bytes.NewReader(archive),
@@ -217,6 +223,101 @@ func TestCletPrivateImportBindings(t *testing.T) {
 		handle != machine.wipi.ScreenHandle {
 		t.Fatalf("extended screen import: handled=%t handle=%#x screen=%#x",
 			handled, handle, machine.wipi.ScreenHandle)
+	}
+}
+
+// A later packaging puts the application in a folder beside a ".mob" record
+// and tags its executable differently. The folder is the application's
+// directory: MC_fs names what is in it without the folder, and nothing
+// outside it.
+func TestCletRunsAFolderedRevisedPackage(t *testing.T) {
+	executable := syntheticClet()
+	copy(executable[daf.OuterHeaderSize:], daf.RevisedMagic)
+	machine := newCletFromArchive(t, map[string][]byte{
+		"handset_0000000002/0000000002.daf": executable,
+		"handset_0000000002/0000000002.mob": []byte("installer record"),
+		"handset_0000000002/savedata.dat":   []byte("bundled save"),
+		"notes.json":                        []byte("{}"),
+	})
+	if info := machine.ImageInfo(); info.SourceKind != loader.KindDAF || info.ProfileID != CletProfileID {
+		t.Fatalf("image info = %+v", info)
+	}
+	check(t, machine.Start(context.Background()))
+	if id := cletWord(t, machine, 0x0c); id == 0 {
+		t.Fatal("startClet did not run")
+	}
+
+	name := machine.clet.dataBase + 0x30
+	exists := func(path string) uint32 {
+		t.Helper()
+		check(t, machine.cpu.WriteMemory(name, append([]byte(path), 0)))
+		return cletCall(t, machine, "MC_fsIsExist", name, 1)
+	}
+	if status := exists("savedata.dat"); status != 0 {
+		t.Fatalf("bundled file: MC_fsIsExist = %d", int32(status))
+	}
+	for _, path := range []string{"notes.json", "handset_0000000002/savedata.dat", "0000000002.mob"} {
+		if status := exists(path); status == 0 {
+			t.Errorf("%s is visible to the application", path)
+		}
+	}
+}
+
+// cletCall dispatches one bound WIPI-C import with the Clet's argument
+// registers and returns its result.
+func cletCall(t *testing.T, machine *Machine, name string, args ...uint32) uint32 {
+	t.Helper()
+	for register, value := range args {
+		check(t, machine.cpu.WriteRegister(uint32(register), value))
+	}
+	check(t, machine.cpu.WriteRegister(cpu.RegisterLR, guest.ReturnSentinel|1))
+	handled, err := machine.wipi.DispatchTrap(context.Background(),
+		machine.wipi.Layout.StubByName[name]&^1)
+	check(t, err)
+	if !handled {
+		t.Fatalf("%s is not bound", name)
+	}
+	result, err := machine.cpu.ReadRegister(cpu.RegisterR0)
+	check(t, err)
+	return result
+}
+
+// An SKT title composes its own text and sprites out of the image
+// framebuffer, and the only transparency it can see there is the pixel its
+// platform stores for a transparent source pixel.
+func TestCletImageMarksTransparencyWithThePlatformPixel(t *testing.T) {
+	machine := newSyntheticClet(t)
+	word := func(address uint32) uint32 {
+		t.Helper()
+		var encoded [4]byte
+		check(t, machine.cpu.ReadMemory(address, encoded[:]))
+		return binary.LittleEndian.Uint32(encoded[:])
+	}
+	// A glyph pixel beside a background the source hides behind its alpha.
+	sprite := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	sprite.SetNRGBA(0, 0, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
+	sprite.SetNRGBA(1, 0, color.NRGBA{G: 0x20, B: 0x08})
+	var encoded bytes.Buffer
+	check(t, png.Encode(&encoded, sprite))
+
+	source := cletCall(t, machine, "MC_knlCalloc", uint32(encoded.Len()))
+	check(t, machine.cpu.WriteMemory(word(source), encoded.Bytes()))
+	output := machine.clet.dataBase + 0x30
+	if status := cletCall(t, machine, "MC_grpCreateImage",
+		output, source, 0, uint32(encoded.Len())); status != uint32(guest.WIPIImageDone) {
+		t.Fatalf("MC_grpCreateImage returned %d", int32(status))
+	}
+	// The title's own route to the pixels: framebuffer handle, descriptor,
+	// pixel memory ID.
+	framebuffer := cletCall(t, machine, "MC_grpGetImageFrameBuffer", word(output))
+	pixels := word(word(word(framebuffer) + 16))
+	var raw [4]byte
+	check(t, machine.cpu.ReadMemory(pixels, raw[:]))
+	glyph := binary.LittleEndian.Uint16(raw[:2])
+	background := binary.LittleEndian.Uint16(raw[2:])
+	if glyph != 0xffff || uint32(background) != cletTransparentImagePixel {
+		t.Fatalf("image pixels = %#04x, %#04x; want 0xffff and the transparent pixel %#04x",
+			glyph, background, cletTransparentImagePixel)
 	}
 }
 
@@ -384,15 +485,22 @@ func TestCletInterruptedCallbackCannotHideFailedRestore(t *testing.T) {
 	}
 }
 
-func callClet(t *testing.T, m *Machine, pkg, slot uint32, args ...uint32) uint32 {
-	t.Helper()
-	var word [4]byte
-	check(t, m.cpu.ReadMemory(cletImportTableBase+pkg*cletImportSlots*4+slot, word[:]))
-	callback := wipirt.GuestCallback{Procedure: binary.LittleEndian.Uint32(word[:])}
-	copy(callback.Args[:], args)
-	_, value, err := m.invokeWIPICallback(t.Context(), callback)
-	check(t, err)
-	return value
+// Diagnostics read the machine's last result. A started Clet runs only
+// callbacks, so the result must follow them; frames without one leave it.
+func TestCletLastResultFollowsItsCallbacks(t *testing.T) {
+	machine := newSyntheticClet(t)
+	check(t, machine.Start(context.Background()))
+	started := machine.LastResult()
+	check(t, machine.QueueInput(machinecore.InputEvent{Control: "ok", Pressed: true}))
+	stepClet(t, machine, 1)
+	event := machine.LastResult()
+	if event.Instructions == 0 || event.Instructions == started.Instructions {
+		t.Fatalf("result after an event = %+v, after startClet %+v", event, started)
+	}
+	stepClet(t, machine, 1)
+	if idle := machine.LastResult(); idle != event {
+		t.Fatalf("result after an idle frame = %+v, want %+v", idle, event)
+	}
 }
 
 func TestCletSetTimerReadsTimeoutFromR1(t *testing.T) {
@@ -400,8 +508,8 @@ func TestCletSetTimerReadsTimeoutFromR1(t *testing.T) {
 	check(t, m.Start(t.Context()))
 	const timerCallback = cletTextBase + 0xc0
 	timer := m.clet.dataBase + 0x40
-	callClet(t, m, cletKernelPackage, 0x64, timer, timerCallback)
-	if status := callClet(t, m, cletKernelPackage, cletSetTimerSlot, timer, 200, 0, 9); status != 0 {
+	cletSlot(t, m, cletKernelPackage, 0x64, timer, timerCallback)
+	if status := cletSlot(t, m, cletKernelPackage, 0x68, timer, 200, 0, 9); status != 0 {
 		t.Fatalf("MC_knlSetTimer = %d", int32(status))
 	}
 	stepClet(t, m, int(150*time.Millisecond/guest.WIPIFrameDuration))
@@ -420,8 +528,8 @@ func TestCletSetTimerReadsTimeoutFromR1(t *testing.T) {
 func TestCletLoadsStateSavedAfterUnknownCall(t *testing.T) {
 	m := newSyntheticClet(t)
 	check(t, m.Start(t.Context()))
-	callClet(t, m, cletMediaPackage, 0x5c, 3, 1)
-	callClet(t, m, cletGraphicsPackage, 0xd0, 0, m.clet.dataBase+0x30)
+	cletSlot(t, m, cletMediaPackage, 0x5c, 3, 1)
+	cletSlot(t, m, cletGraphicsPackage, 0xd0, 0, m.clet.dataBase+0x30)
 	if names := m.WIPIUnimplementedAPIs(); len(names) != 1 || names[0] != "SKT.package7+0x5c" {
 		t.Fatalf("unimplemented calls: %v", names)
 	}

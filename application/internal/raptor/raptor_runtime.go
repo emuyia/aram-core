@@ -217,7 +217,7 @@ type Runtime struct {
 	uncaughtJavaExceptions    uint64
 	lastUncaughtJavaException string
 	hostCallFrames            [16]cpu.HostCallFrame
-	ime                       *inputMethod
+	ime                       *wipirt.InputMethod
 	hostCallDepth             int
 }
 

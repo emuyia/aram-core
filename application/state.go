@@ -230,6 +230,13 @@ func (m *Machine) LoadState(input io.Reader) error {
 	if m.clet != nil {
 		// A Clet leaves the ready state only by running startClet.
 		m.clet.started = parsed.state != machinecore.StateReady
+		// The import tables came back with the rest of the system page. They
+		// describe this build, not the one that wrote the state.
+		if err := m.clet.installImports(m.cpu, m.wipi); err != nil {
+			m.state = machinecore.StateFaulted
+			m.lastResult = cpu.Result{Reason: cpu.StopFault, Err: err}
+			return err
+		}
 	}
 	copy(m.frame.Pix, parsed.frame)
 	m.input = parsed.input

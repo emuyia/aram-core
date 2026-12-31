@@ -24,10 +24,6 @@ const (
 	// the WIPI system page, the trampolines, the shared heap and the stack.
 	cletTextBase = uint32(0x30000000)
 
-	// White Day skips this RGB565 value when it draws an image itself. Its
-	// images do not hold it, so the phone puts it in their transparent pixels.
-	cletTransparentPixel = 0xfff7
-
 	// Standard WIPI Clet event types delivered to handleCletEvent.
 	cletKeyPressEvent   = uint32(2)
 	cletKeyReleaseEvent = uint32(3)
@@ -36,6 +32,15 @@ const (
 	// address the row immediately before or after the visible screen. Keep one
 	// row mapped on each side while preserving the guest-visible dimensions.
 	cletScreenGuardRows = 1
+
+	// cletTransparentImagePixel is the RGB565 value SKT's native runtime
+	// stores in a decoded image wherever the source is transparent. A title
+	// that blits its own sprites has no other way to see transparency, so it
+	// records this value beside each image it loads and skips the source
+	// pixels equal to it: left as the source's hidden colour, every glyph of a
+	// font sheet came out as a filled cell and every sprite as its bounding
+	// rectangle.
+	cletTransparentImagePixel = uint32(0xfff7)
 )
 
 // cletRuntime drives a native WIPI-C Clet: an image with no main loop of its
@@ -101,9 +106,12 @@ func (m *Machine) loadDAF(ctx context.Context, source machinecore.Source, pkg da
 	}
 	m.wipi = publicRuntime
 	publicRuntime.IndirectMemoryIDs = true
+	publicRuntime.MaskedGraphicsContext = true
 	publicRuntime.ScreenPixelGuardRows = cletScreenGuardRows
-	publicRuntime.TransparentImagePixel = cletTransparentPixel
+	publicRuntime.KeyTransparentImagePixels = true
+	publicRuntime.TransparentImagePixel = cletTransparentImagePixel
 	publicRuntime.OfflineCarrierAuth = m.offlineCarrierAuth
+	publicRuntime.RefuseUnservedSockets = true
 	publicRuntime.CarrierExchange = m.carrierExchange
 	publicRuntime.InvokeSync = func(
 		callbackContext context.Context,
@@ -122,13 +130,7 @@ func (m *Machine) loadDAF(ctx context.Context, source machinecore.Source, pkg da
 	m.initialResources = resources
 	// Whatever else the archive carries beside the executable is the
 	// application's own directory, which it opens through MC_fs.
-	directory := make(map[string][]byte)
-	for name, data := range pkg.Files {
-		if name != pkg.DAFName && name != pkg.MODName {
-			directory[name] = data
-		}
-	}
-	publicRuntime.RegisterSharedPackageFiles(directory)
+	publicRuntime.RegisterSharedPackageFiles(pkg.ApplicationFiles())
 	if err := m.installWIPIResources(); err != nil {
 		return err
 	}
@@ -225,7 +227,14 @@ func (m *Machine) stepCletFrame(ctx context.Context) error {
 	if !started {
 		return m.runCletStart(ctx)
 	}
-	_, _, err := m.pumpWIPICallbacks(ctx, guest.WIPIFrameDuration)
+	result, _, err := m.pumpWIPICallbacks(ctx, guest.WIPIFrameDuration)
+	if err == nil && result.Instructions != 0 {
+		// Callbacks are all a started Clet runs. Without this, the machine
+		// would report startClet's result for the rest of the session.
+		guard.lock()
+		m.lastResult = result
+		guard.unlock()
+	}
 	return err
 }
 

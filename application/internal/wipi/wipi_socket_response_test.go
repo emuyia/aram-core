@@ -79,3 +79,44 @@ func TestWIPIFunterResponseDoesNotDuplicateCarrierGrant(t *testing.T) {
 		t.Fatalf("extra grant bytes = %d", n)
 	}
 }
+
+// A runtime that refuses unserved sockets tells the title its connection
+// failed, through the callback the title is waiting on, and the socket then
+// carries nothing. An endpoint a handler serves still connects.
+func TestRefusedSocketConnectReachesItsCallback(t *testing.T) {
+	r := newPublicRuntime(t)
+	r.RefuseUnservedSockets = true
+	buffer, err := r.Heap.Allocate(8, true)
+	check(t, err)
+
+	unserved := dispatchPublicAPI(t, r, "MC_netSocket", 2, 1).Low
+	port := dispatchPublicAPI(t, r, "MC_utilHtons", 7110).Low
+	if got := dispatchPublicAPI(t, r, "MC_netSocketConnect", unserved, 0x7f000001, port, 0x900, 0x55).Low; got != 0 {
+		t.Fatalf("connect request = %#x; the verdict belongs to the callback", got)
+	}
+	if len(r.PendingCallbacks) != 1 || r.PendingCallbacks[0].Procedure != 0x900 ||
+		r.PendingCallbacks[0].Args != [4]uint32{unserved, ^uint32(0), 0x55} {
+		t.Fatalf("callbacks after an unserved connect = %+v", r.PendingCallbacks)
+	}
+	if r.sockets[int32(unserved)].connected {
+		t.Fatal("refused socket is marked connected")
+	}
+	if n := int32(dispatchPublicAPI(t, r, "MC_netSocketWrite", unserved, buffer, 4).Low); n >= 0 {
+		t.Fatalf("write on a refused socket = %d", n)
+	}
+	if n := int32(dispatchPublicAPI(t, r, "MC_netSocketRead", unserved, buffer, 4).Low); n > 0 {
+		t.Fatalf("read on a refused socket = %d", n)
+	}
+	if got := int32(dispatchPublicAPI(t, r, "MC_netSocketClose", unserved).Low); got != 0 {
+		t.Fatalf("close of a refused socket = %d", got)
+	}
+
+	r.PendingCallbacks = nil
+	served := dispatchPublicAPI(t, r, "MC_netSocket", 2, 1).Low
+	port = dispatchPublicAPI(t, r, "MC_utilHtons", 15102).Low
+	dispatchPublicAPI(t, r, "MC_netSocketConnect", served, 0xd373cb11, port, 0x900, 0x66)
+	if len(r.PendingCallbacks) != 1 || r.PendingCallbacks[0].Args != [4]uint32{served, 0, 0x66} ||
+		!r.sockets[int32(served)].connected {
+		t.Fatalf("callbacks after a served connect = %+v", r.PendingCallbacks)
+	}
+}
